@@ -43,7 +43,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Manual upload of saved, ungrouped app-use sessions. */
+/** Authenticated requests from the Android app to GouYe. */
 public final class GouyeSync {
     private static final String KEY_ALIAS = "gouye-user-session-v1";
     private static final Object LOCK = new Object();
@@ -120,6 +120,28 @@ public final class GouyeSync {
     public void signOut() {
         synchronized (LOCK) {
             clearSession();
+        }
+    }
+
+    public void uploadScreenshot(byte[] image, long sharedAt) throws IOException {
+        synchronized (LOCK) {
+            if (!isSignedIn()) throw new IOException("请先登录 GouYe");
+            try {
+                JSONObject receipt = request(server() + "/api/screen-records/" + sharedAt, "POST", image,
+                        "application/octet-stream", readToken());
+                if (receipt.optString("path").isEmpty()) throw new IOException("GouYe 未确认归档结果");
+            } catch (RemoteError error) {
+                switch (error.status) {
+                    case 401:
+                        clearSession();
+                        throw error;
+                    case 403: throw new IOException("此账号没有截图归档权限", error);
+                    case 413: throw new IOException("图片超过 8 MB", error);
+                    case 415: throw new IOException("请分享 PNG、JPEG 或 WebP 图片", error);
+                    case 503: throw new IOException("服务器尚未启用截图归档", error);
+                    default: throw error;
+                }
+            }
         }
     }
 
@@ -252,6 +274,12 @@ public final class GouyeSync {
     }
 
     private static JSONObject request(String url, String method, JSONObject payload, String token) throws IOException {
+        return request(url, method, payload.toString().getBytes(StandardCharsets.UTF_8),
+                "application/json; charset=utf-8", token);
+    }
+
+    private static JSONObject request(String url, String method, byte[] body, String contentType, String token)
+            throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
         try {
             connection.setConnectTimeout(12_000);
@@ -261,8 +289,7 @@ public final class GouyeSync {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
-            byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setRequestProperty("Content-Type", contentType);
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
             try (OutputStream output = connection.getOutputStream()) {

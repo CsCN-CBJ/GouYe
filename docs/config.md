@@ -1,5 +1,7 @@
 # 配置说明
 
+截图归档使用 `GOUYE_SCREENSHOT_NOTES_DIR` 指定远程日记的绝对路径，使用 `GOUYE_SCREENSHOT_OWNER_ID` 指定允许上传的单个 GouYe 用户编号。服务进程需要能写入日记的 `附件/` 和日记目录的上一级，后者用于临时存放待提交的文件。HTTPS 代理需转发 `/api/screen-records/`，并允许最大 8 MB 的请求。
+
 ## 环境变量
 
 通过 `.env` 文件管理，参考 `.env.example`：

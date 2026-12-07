@@ -14,20 +14,24 @@ import { transactionRouter } from './routes/transaction.js';
 import { checkinRouter } from './routes/checkin.js';
 import { checkinTemplateRouter } from './routes/checkin-template.js';
 import { appUsageRouter } from './routes/app-usage.js';
+import { screenRecordRouter } from './routes/screen-record.js';
 
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 app.use(cors());
-app.use('/api/app-usage', (req: Request, res: Response, next: NextFunction) => {
+function requirePhoneHttps(req: Request, res: Response, next: NextFunction) {
   const peer = req.socket.remoteAddress;
   const localProxy = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
   if (process.env.NODE_ENV === 'test' || req.secure || (localProxy && req.get('X-Forwarded-Proto') === 'https')) {
     next();
     return;
   }
-  res.status(426).json({ code: 1, message: '手机使用记录需要 HTTPS' });
-}, authMiddleware, express.json({ limit: '8mb' }), appUsageRouter);
+  res.status(426).json({ code: 1, message: '手机记录上传需要 HTTPS' });
+}
+
+app.use('/api/app-usage', requirePhoneHttps, authMiddleware, express.json({ limit: '8mb' }), appUsageRouter);
+app.use('/api/screen-records', requirePhoneHttps, authMiddleware, screenRecordRouter);
 app.use(express.json());
 
 // API routes

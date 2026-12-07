@@ -62,6 +62,8 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
+    static final String EXTRA_OPEN_SETTINGS = "com.gouye.app.OPEN_SETTINGS";
+
     private enum Page { TODAY, HISTORY, DAY, SETTINGS }
 
     private static final int PAPER = 0xfffbfaf7;
@@ -149,6 +151,8 @@ public final class MainActivity extends Activity {
             todayTimeline = state.getBoolean("todayTimeline");
             detailTimeline = state.getBoolean("detailTimeline");
             updateMessage = state.getString("updateMessage", "");
+        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            page = Page.SETTINGS;
         }
         buildShell();
     }

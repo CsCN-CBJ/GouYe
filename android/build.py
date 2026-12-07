@@ -16,8 +16,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 PROJECT = Path(__file__).resolve().parent
-VERSION = "1.2.1"
-VERSION_CODE = 6
+VERSION = "1.2.2"
+VERSION_CODE = 7
 MIN_API = "28"
 APP_ID = "com.gouye.app"
 KEY_ALIAS = "gouye"
