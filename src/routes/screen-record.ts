@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import express, { Router, Request, Response, NextFunction } from 'express';
 
@@ -14,10 +14,10 @@ const beijingTime = new Intl.DateTimeFormat('en-CA', {
 
 export const screenRecordRouter = Router();
 
-function authorizeDiary(req: Request, res: Response, next: NextFunction) {
-  const notesDir = process.env.GOUYE_SCREENSHOT_NOTES_DIR;
+function authorizeUpload(req: Request, res: Response, next: NextFunction) {
+  const attachmentsDir = process.env.GOUYE_SCREENSHOT_ATTACHMENTS_DIR;
   const owner = Number(process.env.GOUYE_SCREENSHOT_OWNER_ID);
-  if (!notesDir || !path.isAbsolute(notesDir) || !Number.isSafeInteger(owner) || owner <= 0) {
+  if (!attachmentsDir || !path.isAbsolute(attachmentsDir) || !Number.isSafeInteger(owner) || owner <= 0) {
     res.status(503).json({ code: 1, message: '截图归档尚未启用' });
     return;
   }
@@ -25,7 +25,7 @@ function authorizeDiary(req: Request, res: Response, next: NextFunction) {
     res.status(403).json({ code: 1, message: '此账号没有截图归档权限' });
     return;
   }
-  res.locals.notesDir = path.resolve(notesDir);
+  res.locals.attachmentsDir = path.resolve(attachmentsDir);
   next();
 }
 
@@ -36,7 +36,53 @@ function imageExtension(image: Buffer) {
   return null;
 }
 
-screenRecordRouter.post('/:sharedAt', authorizeDiary,
+// Concurrent retries share one write. Keep receipts outside the dated attachment folders.
+const uploads = new Map<string, Promise<string>>();
+
+async function archive(root: string, key: string, image: Buffer, extension: string, received: number) {
+  const receipts = path.join(root, '.app-receipts');
+  const receipt = path.join(receipts, key);
+  try {
+    return await readFile(receipt, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const parts = Object.fromEntries(beijingTime.formatToParts(received).map(p => [p.type, p.value]));
+  const day = `app/${parts.year}-${parts.month}-${parts.day}`;
+  const clock = parts.hour + parts.minute + parts.second;
+  await mkdir(path.join(root, day), { recursive: true, mode: 0o700 });
+  await mkdir(receipts, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(path.join(receipts, 'tmp-'));
+  try {
+    const temp = path.join(staging, 'image');
+    await writeFile(temp, image, { mode: 0o600 });
+    for (let n = 0; ; n++) {
+      const relative = `${day}/${clock}${n ? '-' + n : ''}.${extension}`;
+      const dest = path.join(root, relative);
+      try {
+        // Publish a complete image without overwriting another upload in the same second.
+        await link(temp, dest);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
+      try {
+        const record = path.join(staging, 'receipt');
+        await writeFile(record, relative, { mode: 0o600 });
+        await link(record, receipt);
+        return relative;
+      } catch (error) {
+        await rm(dest);
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        return readFile(receipt, 'utf8');
+      }
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+screenRecordRouter.post('/:sharedAt', authorizeUpload,
   express.raw({ type: 'application/octet-stream', limit: MAX_IMAGE_BYTES, inflate: false }),
   async (req, res, next) => {
     const sharedAt = Number(req.params.sharedAt);
@@ -55,24 +101,15 @@ screenRecordRouter.post('/:sharedAt', authorizeDiary,
       return;
     }
 
-    const parts = Object.fromEntries(beijingTime.formatToParts(sharedAt).map(part => [part.type, part.value]));
-    const date = `${parts.year}-${parts.month}-${parts.day}`;
-    const clock = `${parts.hour}${parts.minute}${parts.second}`;
-    const hash = createHash('sha256').update(image).digest('hex');
-    const file = `${clock}-${hash}.${extension}`;
-    const relative = `附件/屏幕记录/${date}/${file}`;
-    const notesDir: string = res.locals.notesDir;
+    const key = sharedAt + '-' + createHash('sha256').update(image).digest('hex');
     try {
-      const destination = path.join(notesDir, relative);
-      await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-      const staging = await mkdtemp(path.join(path.dirname(notesDir), '.gouye-screen-'));
-      try {
-        const temporary = path.join(staging, 'image');
-        await writeFile(temporary, image, { mode: 0o600 });
-        await rename(temporary, destination);
-      } finally {
-        await rm(staging, { recursive: true, force: true });
+      let pending = uploads.get(key);
+      if (!pending) {
+        pending = archive(res.locals.attachmentsDir, key, image, extension, Date.now())
+          .finally(() => uploads.delete(key));
+        uploads.set(key, pending);
       }
+      const relative = await pending;
       res.status(201).json({ code: 0, message: '截图已归档', data: { path: relative } });
     } catch (error) {
       next(error);

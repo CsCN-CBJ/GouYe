@@ -32,7 +32,7 @@ npm start
 或直接使用启动脚本（含 pm2 管理）：
 
 ```bash
-./run.sh
+bash scripts/run.sh
 ```
 
 `run.sh` 自动完成：安装 pm2（如未安装）→ `npm ci` → `prisma generate` → `pm2 start` → 健康检查。
@@ -41,51 +41,23 @@ npm start
 
 ## 生产环境部署
 
-### PM2 进程管理
+### 线上重启与检查
 
-项目使用 PM2 管理 Node.js 进程，配置见 `ecosystem.config.cjs`。
+使用运行服务的账号登录服务器，进入项目目录。后端由进程管理工具 PM2 管理。日常重启只需执行 `pm2 restart gouye`。检查前将当前终端的 `PORT` 设为实际服务端口。
 
 ```bash
-# 查看状态
-pm2 status
-
-# 查看日志
-pm2 logs gouye
-
-# 重启
 pm2 restart gouye
-
-# 停止
-pm2 stop gouye
+pm2 status gouye
+curl -fsS "http://127.0.0.1:${PORT:-7001}/" -o /dev/null
+pm2 logs gouye --lines 30 --nostream
 ```
 
-每日凌晨 4:00 自动重启，防内存泄漏。
-
-### 自动部署（Git Hook 模式）
-
-`scripts/watch-pull.sh` 实现 cron 驱动的自动部署：
-
-1. `git pull --ff-only` 拉取最新代码
-2. 检测到 `package.json` / `package-lock.json` 变更 → `npm ci` + `pm2 restart`
-3. 检测到 `prisma/schema.prisma` 变更 → `prisma generate` + `pm2 restart`
-4. 其他文件变更 → 自动生效（tsx watch 模式）
-
-配置 cron：
-
-```bash
-# 每分钟检查并自动部署
-* * * * * /path/to/project/scripts/watch-pull.sh >> /path/to/project/log/watch-pull.log 2>&1
-
-# 每日凌晨重启（防内存泄漏）
-0 4 * * * pm2 restart gouye
-```
-
-参考 `scripts/crontab.example`。
+等待进程显示 online，确认首页请求成功，再验证本次修改涉及的接口。线上未开启文件监听、定时拉取代码或凌晨重启。更新源码或 .env 后需手动重启。涉及依赖或数据库结构时，先按该版本说明处理。重启不会从 GitHub 下载代码。
 
 ## 生产环境建议
 
 - 使用 Nginx 反向代理 + HTTPS
-- 定期备份 SQLite 数据库文件（默认 `prisma/dev.db`）
+- 定期备份 SQLite 数据库文件（默认 `prisma/gouye.db`）
 - 设置足够强度的 `JWT_SECRET_KEY`（推荐 `openssl rand -hex 32` 生成）
 - 监控 PM2 进程状态和内存使用
 
@@ -107,12 +79,4 @@ npx prisma generate
 
 ```bash
 PORT=9000 npm start
-```
-
-### PM2 进程异常
-
-```bash
-pm2 logs gouye --lines 50   # 查看最近 50 行日志
-pm2 restart gouye            # 重启
-pm2 delete gouye && ./run.sh # 完全重建
 ```

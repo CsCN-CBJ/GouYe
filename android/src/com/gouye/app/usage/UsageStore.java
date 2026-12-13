@@ -25,7 +25,7 @@ public final class UsageStore {
     public static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Shanghai");
     private static final long LOOKBACK = TimeUnit.HOURS.toMillis(48);
     private static final long OVERLAP = TimeUnit.SECONDS.toMillis(5);
-    private static final Object IMPORT_LOCK = new Object();
+    static final Object IMPORT_LOCK = new Object();
     private static final String KEY_THROUGH = "imported_through";
     private final Context context;
 
@@ -38,10 +38,22 @@ public final class UsageStore {
     }
 
     public void importRecentEvents() {
+        RunLog.observe(context);
+        try { collect(); }
+        catch (RuntimeException error) {
+            RunLog.add(context, "error", "采集失败 · 本地读取或保存异常");
+            throw error;
+        }
+    }
+
+    private void collect() {
         synchronized (IMPORT_LOCK) {
             UserManager users = context.getSystemService(UserManager.class);
             UsageStatsManager usage = context.getSystemService(UsageStatsManager.class);
-            if (!hasAccess(context) || users == null || !users.isUserUnlocked() || usage == null) return;
+            if (!hasAccess(context) || users == null || !users.isUserUnlocked() || usage == null) {
+                RunLog.add(context, "skip", !hasAccess(context) ? "跳过采集 · 未授权" : "跳过采集 · 系统数据暂不可用");
+                return;
+            }
             long now = System.currentTimeMillis();
             try (Database storage = new Database(context)) {
                 SQLiteDatabase db = storage.getWritableDatabase();
@@ -54,13 +66,18 @@ public final class UsageStore {
                     if (!coverage.moveToFirst()) since = oldest;
                 }
                 UsageEvents events = usage.queryEvents(since, now);
-                if (events == null || !hasAccess(context)) return;
+                if (events == null || !hasAccess(context)) {
+                    RunLog.add(context, "skip", "系统未返回可读取的记录");
+                    return;
+                }
+                long added = 0;
                 db.beginTransaction();
                 try {
                     if (gap) {
                         if (previous > 0) insert(db, previous, UsageTimeline.Type.RESET, "", 0);
                         insert(db, since, UsageTimeline.Type.RESET, "", 0);
                     }
+                    long before = android.database.DatabaseUtils.longForQuery(db, "SELECT total_changes()", null);
                     UsageEvents.Event entry = new UsageEvents.Event();
                     while (events.hasNextEvent() && events.getNextEvent(entry)) {
                         UsageTimeline.Type type = translate(entry.getEventType());
@@ -75,6 +92,7 @@ public final class UsageStore {
                         }
                         insert(db, entry.getTimeStamp(), type, app, activity);
                     }
+                    added = android.database.DatabaseUtils.longForQuery(db, "SELECT total_changes()", null) - before;
                     saveCoverage(db, since, now);
                     ContentValues checkpoint = new ContentValues();
                     checkpoint.put("name", KEY_THROUGH);
@@ -85,6 +103,10 @@ public final class UsageStore {
                 } finally {
                     db.endTransaction();
                 }
+                if (gap && previous > 0) RunLog.add(context, "gap",
+                        "采集断档 " + RunLog.time(previous) + " 至 " + RunLog.time(since));
+                if (added > 0 || now - previous > 30000) RunLog.add(context, "collect", "采集 " + RunLog.time(since) + " 至 " + RunLog.time(now)
+                        + " · 新增 " + added + " 条");
             }
         }
     }
@@ -139,6 +161,73 @@ public final class UsageStore {
         }
         db.delete("import_windows", overlap, limits);
         db.execSQL("INSERT INTO import_windows(start_stamp,end_stamp) VALUES(?,?)", new Object[]{start, end});
+    }
+
+    public List<TimelineDay> readTimelineDays(LocalDate from, LocalDate to) {
+        synchronized (IMPORT_LOCK) {
+            try (Database storage = new Database(context)) {
+                SQLiteDatabase db = storage.getReadableDatabase();
+                long now = System.currentTimeMillis();
+                long imported = Math.min(through(db), now);
+                List<TimelineDay> days = new ArrayList<>();
+                for (LocalDate day = from; !day.isAfter(to); day = day.plusDays(1)) {
+                    long start = startOfDay(day);
+                    long cutoff = Math.min(startOfDay(day.plusDays(1)), imported);
+                    if (cutoff <= start) break;
+                    List<UsageStatistics.Coverage> coverage = readCoverage(db, start, cutoff);
+                    if (coverage.isEmpty()) continue;
+                    List<ScreenEvent> events = new ArrayList<>();
+                    try (Cursor rows = db.rawQuery("SELECT stamp,type FROM events WHERE stamp>=? AND stamp<? "
+                            + "AND type IN ('LOCKED','SCREEN_ON','SCREEN_OFF','UNLOCKED','RESET') ORDER BY stamp,id",
+                            new String[]{Long.toString(start), Long.toString(cutoff)})) {
+                        while (rows.moveToNext()) events.add(new ScreenEvent(rows.getLong(0), rows.getString(1)));
+                    }
+                    List<Window> windows = new ArrayList<>();
+                    for (UsageStatistics.Coverage window : coverage) {
+                        windows.add(new Window(Math.max(start, window.start), Math.min(cutoff, window.end)));
+                    }
+                    days.add(new TimelineDay(day, cutoff, readSessions(db, start, cutoff), events, windows));
+                }
+                return days;
+            }
+        }
+    }
+
+    public static final class ScreenEvent {
+        public final long at;
+        public final String type;
+
+        ScreenEvent(long at, String type) {
+            this.at = at;
+            this.type = type;
+        }
+    }
+
+    public static final class Window {
+        public final long start;
+        public final long end;
+
+        Window(long start, long end) {
+            this.start = start;
+            this.end = end;
+        }
+    }
+
+    public static final class TimelineDay {
+        public final LocalDate date;
+        public final long through;
+        public final List<UsageTimeline.Session> sessions;
+        public final List<ScreenEvent> events;
+        public final List<Window> coverage;
+
+        TimelineDay(LocalDate date, long through, List<UsageTimeline.Session> sessions,
+                    List<ScreenEvent> events, List<Window> coverage) {
+            this.date = date;
+            this.through = through;
+            this.sessions = sessions;
+            this.events = events;
+            this.coverage = coverage;
+        }
     }
 
     public Day readDay(LocalDate day) {
@@ -257,8 +346,8 @@ public final class UsageStore {
         }
     }
 
-    private static final class Database extends SQLiteOpenHelper {
-        Database(Context context) { super(context, "usage.db", null, 2); }
+    static final class Database extends SQLiteOpenHelper {
+        Database(Context context) { super(context, "usage.db", null, 3); }
 
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, "
@@ -266,10 +355,12 @@ public final class UsageStore {
                     + "UNIQUE(stamp,type,package,activity))");
             db.execSQL("CREATE TABLE checkpoints (name TEXT PRIMARY KEY, value INTEGER NOT NULL)");
             createCoverage(db);
+            RunLog.create(db);
         }
 
         @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
             if (from == 1) createCoverage(db);
+            if (from < 3) RunLog.create(db);
         }
 
         private static void createCoverage(SQLiteDatabase db) {

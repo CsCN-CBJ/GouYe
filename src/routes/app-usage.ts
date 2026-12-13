@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
 import { Router, Request, Response } from 'express';
+import { authMiddleware } from '../middleware/auth.js';
+import { authorizeUsageWrite, registerUsageSync, revokeUsageSync } from '../middleware/usageSync.js';
 import prisma from '../prisma.js';
 import { errorResponse, successResponse } from '../utils.js';
 import { formatBeijingDateTime, parseLocalDateTime } from '../utils/datetime.js';
 import { validateQueryParams } from '../utils/validateQuery.js';
 
+import { usageLogs } from './usage-logs.js';
+
 const router = Router();
+router.use(usageLogs);
 const dayMillis = 24 * 60 * 60 * 1000;
 const devicePattern = /^[A-Za-z0-9_-]{1,80}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -46,8 +51,8 @@ function parseUsageTime(value: unknown): Date {
   return time;
 }
 
-function takeSessions(input: unknown, day: Date): UsageSession[] {
-  if (!Array.isArray(input) || !input.length) throw new Error('需要有实际使用记录的当天明细');
+function takeSessions(input: unknown, day: Date, allowEmpty: boolean): UsageSession[] {
+  if (!Array.isArray(input) || (!allowEmpty && !input.length)) throw new Error('需要有实际使用记录的当天明细');
   const from = day.getTime();
   const until = from + dayMillis;
   let lastEnd = from;
@@ -65,6 +70,35 @@ function takeSessions(input: unknown, day: Date): UsageSession[] {
     lastEnd = endedAt.getTime();
     return { packageName: row.package_name, appName: row.app_name, startedAt, endedAt };
   });
+}
+
+const eventTypes = new Set(['SCREEN_ON', 'SCREEN_OFF', 'LOCKED', 'UNLOCKED', 'RESET']);
+function takeTimeline(raw: unknown, start: Date, sessions: UsageSession[]) {
+  if (raw === undefined) return null;
+  if (!raw || typeof raw !== 'object') throw new Error('时间线无效');
+  const input = raw as { through?: unknown; events?: unknown; coverage?: unknown };
+  const from = start.getTime();
+  const through = parseUsageTime(input.through).getTime();
+  if (through < from || through > from + dayMillis || through > Date.now() + 120_000 ||
+      !Array.isArray(input.events) || !Array.isArray(input.coverage) ||
+      input.events.length > 50_000 || input.coverage.length > 1_000 ||
+      sessions.some(session => session.endedAt.getTime() > through)) throw new Error('时间线覆盖范围无效');
+  let last = from;
+  const events = input.events.map(row => {
+    const at = parseUsageTime(row?.at);
+    if (!eventTypes.has(row?.type) || at.getTime() < last || at.getTime() >= through) throw new Error('屏幕事件无效');
+    last = at.getTime();
+    return { at: formatBeijingDateTime(at), type: row.type as string };
+  });
+  last = from;
+  const coverage = input.coverage.map(row => {
+    const start = parseUsageTime(row?.start);
+    const end = parseUsageTime(row?.end);
+    if (start.getTime() < last || end <= start || end.getTime() > through) throw new Error('采集区间无效');
+    last = end.getTime();
+    return { start: formatBeijingDateTime(start), end: formatBeijingDateTime(end) };
+  });
+  return { through: formatBeijingDateTime(new Date(through)), events, coverage };
 }
 
 function dayDict(day: {
@@ -86,7 +120,9 @@ function scope(req: Request) {
   return { key: { userId: Number(req.userId), deviceId, date }, start };
 }
 
-router.put('/devices/:deviceId/days/:date', async (req, res, next) => {
+router.post('/sync-device', authMiddleware, registerUsageSync);
+router.post('/sync-revoke', revokeUsageSync);
+router.put('/devices/:deviceId/days/:date', authorizeUsageWrite, async (req, res, next) => {
   let upload;
   try {
     const { key, start } = scope(req);
@@ -94,22 +130,23 @@ router.put('/devices/:deviceId/days/:date', async (req, res, next) => {
     if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1 || revision > 2_147_483_647) {
       throw new Error('当天版本号无效');
     }
-    const sessions = takeSessions(req.body?.sessions, start);
-    const digest = createHash('sha256').update(JSON.stringify(sessions)).digest('hex');
+    const sessions = takeSessions(req.body?.sessions, start, req.body?.timeline !== undefined);
+    const timeline = takeTimeline(req.body?.timeline, start, sessions);
+    const digest = createHash('sha256').update(JSON.stringify(timeline === null ? sessions : { sessions, timeline })).digest('hex');
     const durationMs = sessions.reduce((total, row) => total + row.endedAt.getTime() - row.startedAt.getTime(), 0);
-    upload = { key, revision, sessions, digest, durationMs };
+    upload = { key, revision, sessions, digest, durationMs, timeline };
   } catch (error) {
     return sendError(res, (error as Error).message);
   }
-  const { key, revision, sessions, digest, durationMs } = upload;
+  const { key, revision, sessions, digest, durationMs, timeline } = upload;
   try {
     const result = await prisma.$transaction(async tx => {
-      const values = { revision, digest, durationMs, syncedAt: new Date() };
+      const values = { revision, digest, durationMs, syncedAt: new Date(), timeline: timeline && JSON.stringify(timeline) };
       // Take the SQLite writer lock before reading the current revision.
-      const changed = await tx.appUsageDay.updateMany({ where: { ...key, revision: { lt: revision } }, data: values });
+      const changed = await tx.appUsageDay.updateMany({ where: { ...key, revision: { lt: revision }, ...(timeline === null ? { timeline: null } : {}) }, data: values });
       let day = await tx.appUsageDay.findUnique({ where: { userId_deviceId_date: key } });
       if (day && changed.count === 0) {
-        if (day.revision > revision) return { status: 'stale', ...dayDict(day) };
+        if (day.revision > revision || (day.timeline !== null && timeline === null)) return { status: 'stale', ...dayDict(day) };
         return { status: day.digest === digest ? 'duplicate' : 'conflict', ...dayDict(day) };
       }
       if (day) {
@@ -117,7 +154,7 @@ router.put('/devices/:deviceId/days/:date', async (req, res, next) => {
       } else {
         day = await tx.appUsageDay.create({ data: { ...key, ...values } });
       }
-      await tx.appUsageSession.createMany({ data: sessions.map(row => ({ ...row, dayId: day.id })) });
+      if (sessions.length) await tx.appUsageSession.createMany({ data: sessions.map(row => ({ ...row, dayId: day.id })) });
       return { status: 'applied', ...dayDict(day) };
     });
     if (result.status === 'conflict') return sendError(res, '同一版本对应了不同明细', 409);
@@ -129,7 +166,7 @@ router.put('/devices/:deviceId/days/:date', async (req, res, next) => {
   }
 });
 
-router.get('/days', async (req, res, next) => {
+router.get('/days', authMiddleware, async (req, res, next) => {
   const unknown = validateQueryParams(req.query, ['from', 'to', 'device_id']);
   if (unknown.length) return sendError(res, '包含未知的筛选项');
   const { from, to, device_id: deviceId } = req.query;
@@ -156,7 +193,7 @@ router.get('/days', async (req, res, next) => {
   }
 });
 
-router.get('/devices/:deviceId/days/:date', async (req, res, next) => {
+router.get('/devices/:deviceId/days/:date', authMiddleware, async (req, res, next) => {
   let selection;
   try {
     selection = scope(req);
@@ -186,7 +223,7 @@ router.get('/devices/:deviceId/days/:date', async (req, res, next) => {
     });
     const appRank = [...byApp.values()].sort((a, b) =>
       b.duration_ms - a.duration_ms || a.package_name.localeCompare(b.package_name));
-    return sendData(res, { ...dayDict(day), apps: appRank, sessions });
+    return sendData(res, { ...dayDict(day), apps: appRank, sessions, ...(day.timeline ? { timeline: JSON.parse(day.timeline) } : {}) });
   } catch (error) {
     return next(error);
   }

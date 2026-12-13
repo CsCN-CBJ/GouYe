@@ -59,7 +59,7 @@ final class UsageChart extends View {
         float column = width / data.buckets.length;
         boolean showMean = !byHour && data.dailyAverage > 0;
         float meanY = bottom - height * data.dailyAverage / ceiling;
-        paint.setTextSize(dp(10));
+        paint.setTextSize(dp(11));
         for (int lineIndex = 0; lineIndex <= 2; lineIndex++) {
             float y = top + height * lineIndex / 2;
             paint.setColor(line);
@@ -76,7 +76,7 @@ final class UsageChart extends View {
             long value = data.buckets[i];
             float middle = plotLeft() + column * (i + 0.5f);
             float barHeight = value == 0 ? dp(1) : Math.max(dp(2), height * value / ceiling);
-            paint.setColor(i == selected ? green : value == 0 ? line : 0xff3b745e);
+            paint.setColor(i == selected ? green : value == 0 ? line : 0xff4b7b66);
             canvas.drawRoundRect(middle - barWidth / 2, bottom - barHeight, middle + barWidth / 2, bottom,
                     dp(2), dp(2), paint);
         }

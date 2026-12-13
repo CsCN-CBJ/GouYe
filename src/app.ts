@@ -14,6 +14,7 @@ import { transactionRouter } from './routes/transaction.js';
 import { checkinRouter } from './routes/checkin.js';
 import { checkinTemplateRouter } from './routes/checkin-template.js';
 import { appUsageRouter } from './routes/app-usage.js';
+import { morningRouter } from './routes/morning.js';
 import { screenRecordRouter } from './routes/screen-record.js';
 
 const app = express();
@@ -30,7 +31,8 @@ function requirePhoneHttps(req: Request, res: Response, next: NextFunction) {
   res.status(426).json({ code: 1, message: '手机记录上传需要 HTTPS' });
 }
 
-app.use('/api/app-usage', requirePhoneHttps, authMiddleware, express.json({ limit: '8mb' }), appUsageRouter);
+app.use('/api/app-usage', requirePhoneHttps, express.json({ limit: '8mb' }), appUsageRouter);
+app.use('/api/morning', requirePhoneHttps, morningRouter);
 app.use('/api/screen-records', requirePhoneHttps, authMiddleware, screenRecordRouter);
 app.use(express.json());
 

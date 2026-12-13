@@ -8,7 +8,12 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import com.gouye.app.usage.RunLog;
 import com.gouye.app.usage.UsageStore;
+import com.gouye.app.usage.UsageStore.TimelineDay;
+import com.gouye.app.usage.UsageStore.ScreenEvent;
+import com.gouye.app.usage.UsageStore.Window;
+import java.time.LocalDate;
 import com.gouye.app.usage.UsageTimeline.Session;
 
 import org.json.JSONArray;
@@ -84,6 +89,11 @@ public final class GouyeSync {
         return account.getString("username", "");
     }
 
+    public String logScope() {
+        int user = account.getInt("user_id", 0);
+        return user <= 0 ? "" : channelKey(server(), user);
+    }
+
     public long lastSync() {
         int user = account.getInt("user_id", 0);
         return user == 0 ? 0 : progress.getLong("last/" + channelKey(server(), user), 0);
@@ -103,6 +113,7 @@ public final class GouyeSync {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.ENCRYPT_MODE, key(true));
                 byte[] savedToken = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+                if (!base.equals(server()) || userId != account.getInt("user_id", 0)) forgetUsageSync();
                 boolean saved = account.edit()
                         .putString("server", base)
                         .putString("username", user.getString("username"))
@@ -117,9 +128,109 @@ public final class GouyeSync {
         }
     }
 
-    public void signOut() {
+    public void signOut() throws IOException {
         synchronized (LOCK) {
-            clearSession();
+            try { disableUsageSync(); }
+            finally { clearSession(); }
+        }
+    }
+
+    public boolean autoSyncEnabled() {
+        return account.getBoolean("usage_auto", account.contains("morning_token"));
+    }
+
+    public boolean canRetryUsageSync() {
+        return autoSyncEnabled() && (account.contains("usage_token") || isSignedIn());
+    }
+
+    public String usageSyncStatus() {
+        return progress.getString("usage_status", "");
+    }
+
+    public void setUsageSyncStatus(String value) {
+        progress.edit().putString("usage_status", value).apply();
+    }
+
+    public void enableUsageSync() throws IOException {
+        synchronized (LOCK) {
+            if (!account.contains("usage_token")) registerUsageDevice();
+            save(account.edit().putBoolean("usage_auto", true));
+            RunLog.observe(context);
+        }
+    }
+
+    private String deviceId() throws IOException {
+        String device = progress.getString("device", null);
+        if (device == null) {
+            device = UUID.randomUUID().toString();
+            save(progress.edit().putString("device", device));
+        }
+        return device;
+    }
+
+    private void registerUsageDevice() throws IOException {
+        if (!isSignedIn()) throw new IOException("请重新登录 GouYe，以继续自动同步");
+        try {
+            JSONObject payload = new JSONObject().put("device", deviceId());
+            String token = request(server() + "/api/app-usage/sync-device", "POST", payload, readToken()).getString("token");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key(true));
+            byte[] encrypted = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+            save(account.edit().putString("usage_token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                    .putString("usage_iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+                    .remove("morning_token").remove("morning_iv").putBoolean("usage_auto", true));
+        } catch (RemoteError error) {
+            if (error.status == 401) clearSession();
+            throw error;
+        } catch (JSONException | GeneralSecurityException error) {
+            throw new IOException("无法保存时间记录同步凭证", error);
+        }
+    }
+
+    private void clearUsageToken() {
+        account.edit().remove("usage_token").remove("usage_iv").commit();
+    }
+
+    private void forgetUsageSync() {
+        clearUsageToken();
+        account.edit().remove("morning_token").remove("morning_iv").remove("usage_auto").commit();
+        setUsageSyncStatus("");
+    }
+
+    public void disableUsageSync() throws IOException {
+        synchronized (LOCK) {
+            save(account.edit().putBoolean("usage_auto", false));
+            RunLog.observe(context);
+            try {
+                if (account.contains("usage_token")) {
+                    request(server() + "/api/app-usage/sync-revoke", "POST", new JSONObject(), usageToken());
+                }
+            } catch (RemoteError error) {
+                if (error.status != 401) throw error;
+            } finally {
+                clearUsageToken();
+                account.edit().remove("morning_token").remove("morning_iv").commit();
+                setUsageSyncStatus("");
+            }
+        }
+    }
+
+    private String usageToken() throws IOException {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128,
+                    Base64.decode(account.getString("usage_iv", ""), Base64.NO_WRAP)));
+            return new String(cipher.doFinal(Base64.decode(account.getString("usage_token", ""),
+                    Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException | IllegalArgumentException error) {
+            clearUsageToken();
+            throw new IOException("请重新同步时间记录", error);
+        }
+    }
+
+    public void autoSync(UsageStore store, String trigger) throws IOException {
+        synchronized (LOCK) {
+            if (autoSyncEnabled()) syncWithLog(store, trigger);
         }
     }
 
@@ -145,76 +256,158 @@ public final class GouyeSync {
         }
     }
 
-    public String uploadSavedDays(UsageStore store) throws IOException {
-        synchronized (LOCK) {
-            if (!isSignedIn()) throw new IOException("请先登录 GouYe");
-            String base = server();
-            String token = readToken();
-            String channel = channelKey(base, account.getInt("user_id", 0));
-            String device = progress.getString("device", null);
-            if (device == null) {
-                device = UUID.randomUUID().toString();
-                save(progress.edit().putString("device", device));
-            }
-            store.importRecentEvents();
-            List<PendingDay> upNext = prepareDays(store.readSavedDays(), channel);
-            if (upNext.isEmpty()) return "没有待上传的日期";
-            int done = 0;
-            for (PendingDay day : upNext) {
-                try {
-                    JSONObject result = request(base + "/api/app-usage/devices/" + device + "/days/" + day.date,
-                            "PUT", day.payload, token);
-                    String status = result.optString("status");
-                    if ("stale".equals(status)) throw new IOException(day.date + " 的远程版本较新");
-                    if ((!status.equals("applied") && !status.equals("duplicate"))
-                            || !day.date.equals(result.optString("date"))
-                            || day.revision != result.optInt("revision")) {
-                        throw new IOException("GouYe 返回的同步确认不匹配");
-                    }
-                    save(progress.edit().putString(day.key + "/ack", day.digest)
-                            .putLong("last/" + channel, System.currentTimeMillis()));
-                    done++;
-                } catch (IOException error) {
-                    if (error instanceof RemoteError && ((RemoteError) error).status == 401) clearSession();
-                    throw new IOException("已同步 " + done + " 天，待传 " + (upNext.size() - done)
-                            + " 天。 " + error.getMessage(), error);
-                }
-            }
-            return "已同步 " + done + " 天";
+    public String uploadTimeline(UsageStore store) throws IOException {
+        synchronized (LOCK) { return syncWithLog(store, "手动"); }
+    }
+
+    private String failure(Exception error) {
+        if (error instanceof RemoteError) {
+            int status = ((RemoteError) error).status;
+            return status == 401 ? "授权失效" : "服务器返回 " + status;
+        }
+        if (error instanceof java.net.SocketTimeoutException) return "连接超时";
+        if (error instanceof javax.net.ssl.SSLException) return "安全连接失败";
+        if (error instanceof java.net.UnknownHostException || error instanceof java.net.SocketException) return "网络连接失败";
+        if (!UsageStore.hasAccess(context)) return "未授权使用情况访问";
+        if (!isSignedIn() && !account.contains("usage_token")) return "需要重新登录";
+        return error instanceof IOException ? "请求或确认失败" : "本地处理异常";
+    }
+
+    private String syncWithLog(UsageStore store, String trigger) throws IOException {
+        long start = android.os.SystemClock.elapsedRealtime();
+        boolean scheduled = "晨间".equals(trigger) || "午间".equals(trigger);
+        RunLog.add(context, scheduled ? "background" : "sync", trigger + "同步开始");
+        try {
+            int days = sendDays(store, trigger, start);
+            String result = days > 0 ? "已同步 " + days + " 天的时间记录" : "没有新的时间记录";
+            if (days == 0) RunLog.add(context, "sync", trigger + " · " + result + " · "
+                    + (android.os.SystemClock.elapsedRealtime() - start) + " 毫秒");
+            return result;
+        } catch (IOException | RuntimeException error) {
+            RunLog.add(context, "error", trigger + "同步失败 · " + failure(error) + " · "
+                    + (android.os.SystemClock.elapsedRealtime() - start) + " 毫秒");
+            throw error;
+        } finally {
+            // An unavailable diagnostic endpoint must not turn a successful timeline upload into a retry.
+            if (autoSyncEnabled() && account.contains("usage_token")) flushLogs();
         }
     }
 
-    private List<PendingDay> prepareDays(List<UsageStore.Day> days, String channel) throws IOException {
-        List<PendingDay> pending = new ArrayList<>();
-        Map<String, String> appNames = new HashMap<>();
-        for (UsageStore.Day day : days) {
-            try {
-                JSONArray sessions = new JSONArray();
-                for (Session session : day.sessions) {
-                    String name = appNames.computeIfAbsent(session.app, this::appName);
-                    sessions.put(new JSONObject().put("package_name", session.app).put("app_name", name)
-                            .put("started_at", TIME.format(Instant.ofEpochMilli(session.start)))
-                            .put("ended_at", TIME.format(Instant.ofEpochMilli(session.end))));
+    private void flushLogs() {
+        try {
+            String scope = logScope();
+            if (scope.isEmpty()) return;
+            for (int n = 0; n < 5; n++) {
+                JSONArray batch = RunLog.pending(context, scope);
+                if (batch.length() == 0) return;
+                JSONObject result = request(server() + "/api/app-usage/devices/" + deviceId() + "/logs",
+                        "POST", new JSONObject().put("entries", batch), usageToken());
+                if (result.optInt("accepted", -1) != batch.length()
+                        || !batch.getJSONObject(batch.length()-1).getString("id").equals(result.optString("last"))) {
+                    throw new IOException("日志确认不匹配");
                 }
-                String digest = hash(sessions.toString());
-                String key = channel + "/" + day.date;
-                String previous = progress.getString(key + "/candidate", "");
-                int revision = progress.getInt(key + "/revision", 0);
-                if (!digest.equals(previous)) {
-                    // A day can return to a previously acknowledged value after a lost response.
-                    // Reserve a new revision whenever its latest candidate changes.
-                    revision++;
-                    save(progress.edit().putString(key + "/candidate", digest)
-                            .putInt(key + "/revision", revision).remove(key + "/ack"));
+                RunLog.acknowledge(context, scope, batch);
+                if (batch.length() < 100) return;
+            }
+        } catch (Exception error) {
+            RunLog.add(context, "error", "日志待补传 · " + failure(error));
+        }
+    }
+
+    private int sendDays(UsageStore store, String trigger, long start) throws IOException {
+        if (!UsageStore.hasAccess(context)) throw new IOException("请先开启使用情况访问权限");
+        // A manual sync while automatic sync is off uses the existing account login.
+        boolean automatic = autoSyncEnabled();
+        if (automatic && !account.contains("usage_token")) registerUsageDevice();
+        if (!automatic && !isSignedIn()) throw new IOException("请先登录 GouYe");
+        String token = automatic ? usageToken() : readToken();
+        String base = server();
+        String channel = channelKey(base, account.getInt("user_id", 0));
+        String device = deviceId();
+        LocalDate today = LocalDate.now(UsageStore.REPORT_ZONE);
+        LocalDate yesterday = today.minusDays(1);
+        String cursorKey = "usage_pending/" + channel;
+        String pending = progress.getString(cursorKey, null);
+        if (pending == null) {
+            pending = yesterday.toString();
+            save(progress.edit().putString(cursorKey, pending));
+        }
+        LocalDate cursor = LocalDate.parse(pending);
+        LocalDate from = cursor.isBefore(yesterday) ? cursor : yesterday;
+        store.importRecentEvents();
+        int done = 0;
+        for (TimelineDay day : store.readTimelineDays(from, today)) {
+            PendingDay next = prepareDay(day, channel);
+            if (next != null) {
+                try {
+                    JSONObject result = request(base + "/api/app-usage/devices/" + device + "/days/" + day.date,
+                            "PUT", next.payload, token);
+                    String status = result.optString("status");
+                    if ("stale".equals(status)) throw new IOException(day.date + " 的远程版本较新");
+                    if ((!status.equals("applied") && !status.equals("duplicate"))
+                            || !day.date.toString().equals(result.optString("date"))
+                            || next.revision != result.optInt("revision")) {
+                        throw new IOException("GouYe 返回的同步确认不匹配");
+                    }
+                    save(progress.edit().putString(next.key + "/ack", next.digest)
+                            .putLong("last/" + channel, System.currentTimeMillis()));
+                    RunLog.add(context, "upload", trigger + "已上传 " + day.date + " · " + day.sessions.size()
+                            + " 段使用记录 · " + day.events.size() + " 条屏幕事件 · "
+                            + (android.os.SystemClock.elapsedRealtime() - start) + " 毫秒");
+                    done++;
+                } catch (RemoteError error) {
+                    if (error.status == 401) {
+                        if (automatic) clearUsageToken();
+                        else clearSession();
+                    }
+                    throw error;
                 }
-                if (digest.equals(progress.getString(key + "/ack", ""))) continue;
-                JSONObject payload = new JSONObject().put("revision", revision).put("sessions", sessions);
-                pending.add(new PendingDay(key, day.date.toString(), digest, revision, payload));
-            } catch (JSONException error) {
-                throw new IOException("无法组装 " + day.date + " 的同步记录", error);
+            }
+            if (day.date.isBefore(today)) {
+                save(progress.edit().putString(cursorKey, day.date.plusDays(1).toString()));
             }
         }
-        return pending;
+        if (lastSync() > 0) setUsageSyncStatus("");
+        return done;
+    }
+
+    private PendingDay prepareDay(TimelineDay day, String channel) throws IOException {
+        Map<String, String> appNames = new HashMap<>();
+        try {
+            JSONArray sessions = new JSONArray();
+            for (Session session : day.sessions) {
+                sessions.put(new JSONObject().put("package_name", session.app)
+                        .put("app_name", appNames.computeIfAbsent(session.app, this::appName))
+                        .put("started_at", formatTime(session.start)).put("ended_at", formatTime(session.end)));
+            }
+            JSONArray events = new JSONArray();
+            for (ScreenEvent event : day.events) {
+                events.put(new JSONObject().put("at", formatTime(event.at)).put("type", event.type));
+            }
+            JSONArray coverage = new JSONArray();
+            for (Window window : day.coverage) {
+                coverage.put(new JSONObject().put("start", formatTime(window.start)).put("end", formatTime(window.end)));
+            }
+            JSONObject payload = new JSONObject().put("sessions", sessions).put("timeline",
+                    new JSONObject().put("through", formatTime(day.through)).put("events", events).put("coverage", coverage));
+            String digest = hash(payload.toString());
+            String key = channel + "/" + day.date;
+            String previous = progress.getString(key + "/candidate", "");
+            int revision = progress.getInt(key + "/revision", 0);
+            if (!digest.equals(previous)) {
+                revision++;
+                save(progress.edit().putString(key + "/candidate", digest)
+                        .putInt(key + "/revision", revision).remove(key + "/ack"));
+            }
+            if (digest.equals(progress.getString(key + "/ack", ""))) return null;
+            return new PendingDay(key, day.date.toString(), digest, revision, payload.put("revision", revision));
+        } catch (JSONException error) {
+            throw new IOException("无法组装 " + day.date + " 的同步记录", error);
+        }
+    }
+
+    private static String formatTime(long millis) {
+        return TIME.format(Instant.ofEpochMilli(millis));
     }
 
     private String appName(String packageName) {

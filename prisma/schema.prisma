@@ -26,6 +26,7 @@ model User {
   checkinTemplates CheckinTemplate[]
   projects         Project[]
   appUsageDays     AppUsageDay[]
+  appRunLogs       AppRunLog[]
 
   @@map("users")
 }
@@ -203,6 +204,22 @@ model CheckinTag {
   @@map("checkin_tags")
 }
 
+model AppRunLog {
+  userId     Int      @map("user_id")
+  deviceId   String   @map("device_id")
+  eventId    String   @map("event_id")
+  occurredAt DateTime @map("occurred_at")
+  receivedAt DateTime @map("received_at")
+  version    String
+  kind       String
+  detail     String
+  user       User     @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@id([userId, deviceId, eventId])
+  @@index([occurredAt])
+  @@map("app_run_logs")
+}
+
 model AppUsageDay {
   id         Int      @id @default(autoincrement())
   userId     Int      @map("user_id")
@@ -212,6 +229,7 @@ model AppUsageDay {
   digest     String
   durationMs Int      @map("duration_ms")
   syncedAt   DateTime @map("synced_at")
+  timeline   String?
 
   user     User              @relation(fields: [userId], references: [userId], onDelete: Cascade)
   sessions AppUsageSession[]

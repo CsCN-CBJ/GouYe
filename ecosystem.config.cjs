@@ -9,9 +9,7 @@ module.exports = {
       NODE_ENV: 'production',
       TZ: 'Asia/Shanghai'
     },
-    watch: ['src'],
-    watch_delay: 1000,
-    ignore_watch: ['node_modules', 'tests', 'log'],
+    watch: false,
     max_memory_restart: '256M',
     restart_delay: 1000,
     autorestart: true

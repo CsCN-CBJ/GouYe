@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -39,9 +38,11 @@ import android.widget.Toast;
 import com.gouye.app.update.AppUpdater;
 import com.gouye.app.sync.GouyeSync;
 import com.gouye.app.usage.UsageBackupJob;
+import com.gouye.app.usage.MorningUploadJob;
 import com.gouye.app.usage.UsageStatistics;
 import com.gouye.app.usage.UsageStatistics.Period;
 import com.gouye.app.usage.UsageStore;
+import com.gouye.app.usage.RunLog;
 import com.gouye.app.usage.UsageTimeline;
 import com.gouye.app.usage.UsageTimeline.Hour;
 import com.gouye.app.usage.UsageTimeline.Session;
@@ -64,17 +65,16 @@ import java.util.function.Consumer;
 public final class MainActivity extends Activity {
     static final String EXTRA_OPEN_SETTINGS = "com.gouye.app.OPEN_SETTINGS";
 
-    private enum Page { TODAY, HISTORY, DAY, SETTINGS }
+    private enum Page { TIME, SETTINGS, LOGS }
 
-    private static final int PAPER = 0xfffbfaf7;
+    private static final int PAPER = 0xfff6f8f3;
     private static final int WHITE = Color.WHITE;
-    private static final int GREEN = 0xff17463c;
-    private static final int INK = 0xff18312a;
-    private static final int MUTED = 0xff53675e;
+    private static final int GREEN = 0xff205b49;
+    private static final int INK = 0xff214438;
+    private static final int MUTED = 0xff60766a;
     private static final int TINT = 0xffe8f1ea;
     private static final int LINE = 0xffdce5dd;
     private static final int NO_BAR = -1;
-    private static final String BACKFILL = "background_backfill";
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("M月d日");
     private static final DateTimeFormatter FULL_DATE = DateTimeFormatter.ofPattern("yyyy年M月d日");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
@@ -88,14 +88,10 @@ public final class MainActivity extends Activity {
     private UsageStore store;
     private AppUpdater updater;
     private GouyeSync gouyeSync;
-    private SharedPreferences preferences;
-    private Page page = Page.TODAY;
-    private Page settingsOrigin = Page.TODAY;
-    private LocalDate detailDate;
+    private Page page = Page.TIME;
     private LocalDate statisticsDate;
     private Period statisticsPeriod = Period.DAY;
     private boolean todayTimeline;
-    private boolean detailTimeline;
     private boolean allowed;
     private boolean scheduled;
     private int pendingRead;
@@ -104,8 +100,6 @@ public final class MainActivity extends Activity {
     private TextView title;
     private Button topAction;
     private Button back;
-    private Button todayNav;
-    private Button historyNav;
 
     private TextView status;
     private TextView total;
@@ -130,6 +124,7 @@ public final class MainActivity extends Activity {
     private Button installUpdate;
     private Button syncNow;
     private Button syncAccount;
+    private Button autoSyncButton;
     private TextView syncStatus;
     private boolean syncBusy;
     private String syncMessage = "";
@@ -139,17 +134,12 @@ public final class MainActivity extends Activity {
         store = new UsageStore(this);
         updater = new AppUpdater(this);
         gouyeSync = new GouyeSync(this);
-        preferences = getSharedPreferences("usage_settings", MODE_PRIVATE);
-        detailDate = LocalDate.now(UsageStore.REPORT_ZONE);
         if (state != null) {
-            page = Page.valueOf(state.getString("page", Page.TODAY.name()));
-            settingsOrigin = Page.valueOf(state.getString("settingsOrigin", Page.TODAY.name()));
-            detailDate = LocalDate.ofEpochDay(state.getLong("detailDate", detailDate.toEpochDay()));
+            page = Page.valueOf(state.getString("page", "TIME"));
             String date = state.getString("statisticsDate");
             if (date != null) statisticsDate = LocalDate.parse(date);
             statisticsPeriod = Period.valueOf(state.getString("statisticsPeriod", Period.DAY.name()));
             todayTimeline = state.getBoolean("todayTimeline");
-            detailTimeline = state.getBoolean("detailTimeline");
             updateMessage = state.getString("updateMessage", "");
         } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
             page = Page.SETTINGS;
@@ -159,6 +149,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        RunLog.observe(this);
+        RunLog.add(this, "open", "应用进入前台");
         desktopPackages.clear();
         desktopPackages.add("com.miui.home");
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
@@ -166,6 +158,7 @@ public final class MainActivity extends Activity {
             if (launcher.activityInfo != null) desktopPackages.add(launcher.activityInfo.packageName);
         }
         configureBackfill();
+        MorningUploadJob.configure(this, true);
         showPage(page != Page.SETTINGS);
         if (!checking) {
             updateWorker.execute(() -> {
@@ -181,12 +174,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("page", page.name());
-        state.putString("settingsOrigin", settingsOrigin.name());
-        state.putLong("detailDate", detailDate.toEpochDay());
         state.putString("statisticsDate", statisticsDate == null ? null : statisticsDate.toString());
         state.putString("statisticsPeriod", statisticsPeriod.name());
         state.putBoolean("todayTimeline", todayTimeline);
-        state.putBoolean("detailTimeline", detailTimeline);
         state.putString("updateMessage", updateMessage);
         super.onSaveInstanceState(state);
     }
@@ -199,114 +189,78 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        switch (page) {
-            case SETTINGS:
-                navigate(settingsOrigin);
-                break;
-            case DAY:
-                navigate(Page.HISTORY);
-                break;
-            case HISTORY:
-                navigate(Page.TODAY);
-                break;
-            default:
-                super.onBackPressed();
-        }
+        if (page == Page.LOGS) navigate(Page.SETTINGS);
+        else if (page == Page.SETTINGS) navigate(Page.TIME);
+        else super.onBackPressed();
     }
 
     private void buildShell() {
         LinearLayout root = column();
         root.setBackgroundColor(PAPER);
         LinearLayout toolbar = row();
-        toolbar.setPadding(dp(12), dp(6), dp(12), dp(2));
-        back = button("返回", this::onBackPressed);
-        toolbar.addView(back);
-        title = label("", 28, INK, true);
-        title.setPadding(dp(12), 0, 0, 0);
-        toolbar.addView(title, new LinearLayout.LayoutParams(0, dp(50), 1));
-        topAction = button("设置", () -> {
-            if (page == Page.SETTINGS) return;
-            settingsOrigin = page;
-            navigate(Page.SETTINGS);
-        });
+        toolbar.setPadding(dp(20), dp(12), dp(16), dp(10));
+        back = button("‹", this::onBackPressed);
+        back.setTextSize(26);
+        back.setContentDescription("返回时间页");
+        toolbar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        LinearLayout heading = column();
+        heading.addView(label("狗爷", 12, MUTED, false));
+        title = label("时间", 24, INK, true);
+        title.setAccessibilityHeading(true);
+        addGap(heading, title, 2);
+        toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        topAction = button("设置", () -> navigate(Page.SETTINGS));
         toolbar.addView(topAction);
         root.addView(toolbar);
-
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        View rule = new View(this);
-        rule.setBackgroundColor(LINE);
-        root.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
-
-        LinearLayout nav = row();
-        nav.setPadding(dp(14), dp(5), dp(14), dp(6));
-        todayNav = button("今天", () -> navigate(Page.TODAY));
-        historyNav = button("历史", () -> navigate(Page.HISTORY));
-        nav.addView(todayNav, new LinearLayout.LayoutParams(0, dp(49), 1));
-        LinearLayout.LayoutParams other = new LinearLayout.LayoutParams(0, dp(49), 1);
-        other.leftMargin = dp(8);
-        nav.addView(historyNav, other);
-        root.addView(nav);
         setContentView(root);
     }
 
     private void navigate(Page target) {
-        if (target == Page.TODAY && page != Page.SETTINGS) {
-            statisticsDate = null;
-            statisticsPeriod = Period.DAY;
-        }
         page = target;
-        showPage(target == Page.TODAY);
+        showPage(false);
     }
 
     private void showPage(boolean importEvents) {
         int request = ++pendingRead;
         content.removeAllViews();
         shownDay = null;
-        back.setVisibility(page == Page.DAY || page == Page.SETTINGS ? View.VISIBLE : View.GONE);
-        topAction.setVisibility(page == Page.SETTINGS ? View.INVISIBLE : View.VISIBLE);
-        Page navPage = page == Page.SETTINGS ? settingsOrigin : page;
-        selectStyle(todayNav, navPage == Page.TODAY);
-        selectStyle(historyNav, navPage == Page.HISTORY || navPage == Page.DAY);
-
+        back.setContentDescription(page == Page.LOGS ? "返回设置" : "返回时间页");
+        back.setVisibility(page != Page.TIME ? View.VISIBLE : View.GONE);
+        topAction.setVisibility(page != Page.TIME ? View.GONE : View.VISIBLE);
+        title.setText(page == Page.LOGS ? "运行日志" : page == Page.SETTINGS ? "设置" : "时间");
+        if (page == Page.LOGS) {
+            showLogs(request);
+            return;
+        }
         if (page == Page.SETTINGS) {
-            title.setText("设置");
             showSettings();
             return;
         }
-        boolean history = page == Page.HISTORY;
-        boolean statistics = !history && !timelineSelected();
         LocalDate today = LocalDate.now(UsageStore.REPORT_ZONE);
-        LocalDate pageDate = page == Page.DAY ? detailDate : today;
-        LocalDate date = statistics && statisticsDate != null
-                ? (statisticsDate.isAfter(today) ? today : statisticsDate) : pageDate;
+        LocalDate date = statisticsDate == null || statisticsDate.isAfter(today) ? today : statisticsDate;
         Period period = statisticsPeriod;
-        title.setText(history ? "历史" : page == Page.DAY ? "当天记录" : "今天");
-        buildRecords(history, statistics, date);
+        boolean timeline = timelineSelected();
+        buildRecords(date);
         boolean readUsage = importEvents && allowed;
         usageWorker.execute(() -> {
             try {
                 if (readUsage) store.importRecentEvents();
-                if (statistics) {
-                    UsageStatistics result = store.readStatistics(period, date);
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || pendingRead != request) return;
-                        renderStatistics(result);
-                    });
-                    return;
-                }
-                List<UsageStore.Day> days = history
-                        ? store.readRecentDays(date, 7)
-                        : Collections.singletonList(store.readDay(date));
+                UsageStatistics result = store.readStatistics(period, date);
+                UsageStore.Day day = timeline ? store.readDay(date) : null;
                 runOnUiThread(() -> {
                     if (isDestroyed() || pendingRead != request) return;
-                    if (history) renderHistory(days);
-                    else renderDay(days.get(0));
+                    renderStatistics(result);
+                    if (day != null) {
+                        shownDay = day;
+                        renderTimeline(day);
+                    }
                 });
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {
                     if (isDestroyed() || pendingRead != request) return;
-                    empty.setText("读取记录失败，请重试");
+                    empty.setText("读取记录失败，请刷新重试");
                     empty.setVisibility(View.VISIBLE);
                     refresh.setText("重试");
                     refresh.setEnabled(true);
@@ -315,161 +269,124 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void buildRecords(boolean history, boolean statistics, LocalDate date) {
-        LinearLayout panel = column();
-        LinearLayout header = column();
-        header.setPadding(dp(24), 0, dp(24), dp(4));
-        LinearLayout intro = row();
-        status = label("", 13, MUTED, false);
-        TextView caption = statistics ? status : label(history ? "最近 7 天" : FULL_DATE.format(date), 14, MUTED, false);
-        intro.addView(caption, new LinearLayout.LayoutParams(0, -2, 1));
-        refresh = button("刷新", () -> showPage(true));
-        refresh.setEnabled(false);
-        intro.addView(refresh);
-        if (!statistics && (history || page == Page.DAY)) intro.addView(button("选日期", this::chooseDate));
-        header.addView(intro);
-
-        if (history) {
-            addGap(header, status, 2);
-        } else {
-            if (!statistics) {
-                LinearLayout summary = row();
-                summary.setPadding(dp(14), dp(9), dp(14), dp(9));
-                summary.setBackground(shape(TINT, 14));
-                LinearLayout summaryText = column();
-                summaryText.addView(label("总时长", 14, GREEN, true));
-                addGap(summaryText, status, 3);
-                summary.addView(summaryText, new LinearLayout.LayoutParams(0, -2, 1));
-                total = label("—", 24, INK, true);
-                total.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-                summary.addView(total);
-                header.addView(summary);
-            }
-
-            LinearLayout choices = row();
-            choices.setPadding(dp(3), dp(2), dp(3), dp(2));
-            choices.setBackground(shape(WHITE, 14));
-            byApp = button("统计", () -> changeView(false));
-            byTime = button("时间线", () -> changeView(true));
-            choices.addView(byApp, new LinearLayout.LayoutParams(0, -2, 1));
-            choices.addView(byTime, new LinearLayout.LayoutParams(0, -2, 1));
-            addGap(header, choices, statistics ? 0 : 8);
-            syncViewButtons();
-        }
-
-        if (!allowed) {
-            Button grant = button("开启使用情况访问权限", this::openUsagePermission);
-            selectStyle(grant, true);
-            addGap(header, grant, 6);
-        }
-        empty = label("正在读取记录…", 15, MUTED, false);
-        empty.setPadding(0, dp(12), 0, dp(8));
-        header.addView(empty);
-        panel.addView(header);
-
+    private void buildRecords(LocalDate date) {
         recordList = new ListView(this);
         recordList.setDivider(null);
         recordList.setClipToPadding(false);
-        recordList.setPadding(dp(24), dp(4), dp(24), dp(12));
-        recordList.setSelector(new RippleDrawable(ColorStateList.valueOf(0x1717463c), null, shape(WHITE, 9)));
-        if (statistics) recordList.addHeaderView(buildStatisticsPanel(date), null, false);
+        recordList.setPadding(dp(20), 0, dp(20), dp(24));
+        recordList.setSelector(new RippleDrawable(ColorStateList.valueOf(0x17205b49), null, shape(WHITE, 12)));
+        LinearLayout header = column();
+        header.addView(buildStatisticsPanel(date));
+
+        LinearLayout saved = row();
+        status = label("正在读取手机记录…", 12, MUTED, false);
+        status.setPadding(0, dp(4), dp(8), dp(4));
+        saved.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        refresh = button("刷新", () -> showPage(true));
+        refresh.setTextSize(13);
+        refresh.setEnabled(false);
+        saved.addView(refresh);
+        header.addView(saved);
+        if (!allowed) {
+            Button grant = button("开启使用情况访问权限", this::openUsagePermission);
+            selectStyle(grant, true);
+            addGap(header, grant, 4);
+        }
+
+        if (statisticsPeriod == Period.DAY) {
+            LinearLayout choices = row();
+            byApp = button("应用排行", () -> changeView(false));
+            byTime = button("时间线", () -> changeView(true));
+            choices.addView(byApp, new LinearLayout.LayoutParams(0, dp(44), 1));
+            choices.addView(byTime, new LinearLayout.LayoutParams(0, dp(44), 1));
+            addGap(header, choices, 4);
+            syncViewButtons();
+        }
+        rankingHeading = label(statisticsPeriod.days + " 天应用排行", 15, INK, true);
+        rankingHeading.setAccessibilityHeading(true);
+        rankingHeading.setPadding(0, dp(12), 0, dp(8));
+        rankingHeading.setVisibility(statisticsPeriod == Period.DAY ? View.GONE : View.VISIBLE);
+        header.addView(rankingHeading);
+        empty = label("正在读取记录…", 14, MUTED, false);
+        empty.setPadding(0, dp(12), 0, dp(12));
+        header.addView(empty);
+        recordList.addHeaderView(header, null, false);
         adapter = new RecordAdapter();
         hourAdapter = new HourAdapter();
-        recordList.setAdapter(adapter);
+        recordList.setAdapter(timelineSelected() ? hourAdapter : adapter);
         recordList.setOnItemClickListener((parent, view, position, id) -> {
             Object value = parent.getItemAtPosition(position);
-            if (value instanceof RecordRow && ((RecordRow) value).date != null) {
-                showDate(((RecordRow) value).date);
-            } else if (value instanceof Hour && shownDay != null) {
-                showHour((Hour) value, shownDay.date);
-            }
+            if (value instanceof Hour && shownDay != null) showHour((Hour) value, shownDay.date);
         });
-        panel.addView(recordList, new LinearLayout.LayoutParams(-1, 0, 1));
-        content.addView(panel, new FrameLayout.LayoutParams(-1, -1));
-    }
-
-    private void renderHistory(List<UsageStore.Day> days) {
-        empty.setVisibility(View.GONE);
-        long saved = days.isEmpty() ? 0 : days.get(0).importedThrough;
-        status.setText(savedLabel(saved));
-        refresh.setEnabled(allowed);
-        List<RecordRow> rows = new ArrayList<>(days.size());
-        LocalDate now = LocalDate.now(UsageStore.REPORT_ZONE);
-        for (UsageStore.Day day : days) {
-            String caption = day.date.equals(now) ? "今天 · " + DATE.format(day.date) : DATE.format(day.date);
-            String value = day.sessions.isEmpty() ? "暂无记录" : duration(day.total);
-            rows.add(new RecordRow(caption, "", value + "   ›", NO_BAR, day.date, null));
-        }
-        adapter.replace(rows);
+        content.addView(recordList, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private View buildStatisticsPanel(LocalDate anchor) {
         LinearLayout panel = column();
-        LinearLayout card = column();
-        card.setPadding(dp(12), dp(9), dp(12), dp(8));
-        card.setBackground(shape(WHITE, 16));
         LinearLayout periods = row();
-        periods.setBackground(shape(PAPER, 12));
+        periods.setPadding(dp(4), dp(4), dp(4), dp(4));
+        periods.setBackground(shape(TINT, 14));
         for (Period item : Period.values()) {
             Button option = button(item.label, () -> {
                 if (statisticsPeriod == item) return;
-                statisticsDate = anchor;
                 statisticsPeriod = item;
                 showPage(false);
             });
-            selectStyle(option, item == statisticsPeriod);
-            periods.addView(option, new LinearLayout.LayoutParams(0, dp(38), 1));
+            option.setSelected(item == statisticsPeriod);
+            option.setTextColor(item == statisticsPeriod ? INK : MUTED);
+            option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x17205b49),
+                    shape(item == statisticsPeriod ? WHITE : Color.TRANSPARENT, 10), shape(WHITE, 10)));
+            periods.addView(option, new LinearLayout.LayoutParams(0, dp(44), 1));
         }
-        card.addView(periods);
+        panel.addView(periods);
         LinearLayout dates = row();
         Button previous = button("‹", () -> openStatistics(statisticsPeriod.shift(anchor, -1)));
         previous.setContentDescription("上一个统计时段");
+        previous.setTextSize(22);
         Button next = button("›", () -> openStatistics(statisticsPeriod.shift(anchor, 1)));
         next.setContentDescription("下一个统计时段");
-        LocalDate today = LocalDate.now(UsageStore.REPORT_ZONE);
-        if (!anchor.isBefore(today)) {
+        next.setTextSize(22);
+        if (!anchor.isBefore(LocalDate.now(UsageStore.REPORT_ZONE))) {
             next.setEnabled(false);
             next.setAlpha(0.38f);
         }
-        dates.addView(previous, new LinearLayout.LayoutParams(dp(44), dp(40)));
-        Button pick = button(periodLabel(statisticsPeriod, anchor), () -> pickDate(anchor, this::openStatistics));
+        dates.addView(previous, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        Button pick = button(periodLabel(statisticsPeriod, anchor) + "  ⌄", () -> pickDate(anchor, this::openStatistics));
         pick.setTextSize(14);
-        dates.addView(pick, new LinearLayout.LayoutParams(0, dp(40), 1));
-        dates.addView(next, new LinearLayout.LayoutParams(dp(44), dp(40)));
-        card.addView(dates);
+        dates.addView(pick, new LinearLayout.LayoutParams(0, dp(48), 1));
+        dates.addView(next, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        addGap(panel, dates, 4);
 
-        LinearLayout totals = row();
-        total = label("—", 24, INK, true);
-        totals.addView(total);
+        LinearLayout card = column();
+        card.setPadding(dp(16), dp(14), dp(16), dp(12));
+        card.setBackground(shape(WHITE, 20));
+        TextView summaryHeading = label(statisticsPeriod == Period.DAY ? "已记录使用时长" : "日均使用时长", 13, MUTED, false);
+        card.addView(summaryHeading);
+        total = label("—", 28, INK, true);
+        addGap(card, total, 2);
         comparison = label("", 12, MUTED, false);
-        comparison.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        comparison.setPadding(dp(8), 0, 0, 0);
-        totals.addView(comparison, new LinearLayout.LayoutParams(0, -2, 1));
-        card.addView(totals);
+        comparison.setVisibility(View.GONE);
+        addGap(card, comparison, 4);
         usageChart = new UsageChart(this, GREEN, MUTED, LINE);
-        card.addView(usageChart, new LinearLayout.LayoutParams(-1, dp(124)));
-        chartSelection = label("", 13, MUTED, false);
-        chartSelection.setVisibility(View.GONE);
-        card.addView(chartSelection);
+        LinearLayout.LayoutParams chartSize = new LinearLayout.LayoutParams(-1, dp(124));
+        chartSize.topMargin = dp(6);
+        card.addView(usageChart, chartSize);
+        chartSelection = label("每小时使用时长", 12, MUTED, false);
+        addGap(card, chartSelection, 4);
         panel.addView(card);
-
-        rankingHeading = label("应用排行", 16, INK, true);
-        rankingHeading.setAccessibilityHeading(true);
-        rankingHeading.setPadding(0, dp(9), 0, dp(5));
-        rankingHeading.setVisibility(View.GONE);
-        panel.addView(rankingHeading);
         return panel;
     }
 
     private static String periodLabel(Period period, LocalDate date) {
-        if (period == Period.DAY) return FULL_DATE.format(date);
+        if (period == Period.DAY) return date.equals(LocalDate.now(UsageStore.REPORT_ZONE))
+                ? "今天 · " + DATE.format(date) : FULL_DATE.format(date);
         if (date.equals(LocalDate.now(UsageStore.REPORT_ZONE))) return "近 " + period.days + " 天";
         return DATE.format(period.start(date)) + "–" + DATE.format(date);
     }
 
     private void openStatistics(LocalDate date) {
         LocalDate today = LocalDate.now(UsageStore.REPORT_ZONE);
-        statisticsDate = date.isAfter(today) ? today : date;
+        statisticsDate = date.isBefore(today) ? date : null;
         showPage(false);
     }
 
@@ -481,7 +398,7 @@ public final class MainActivity extends Activity {
         boolean daily = data.period == Period.DAY;
         long displayed = daily ? data.total : data.dailyAverage;
         String amount = displayed == 0 ? "0分" : duration(displayed);
-        total.setText(!hasRecords ? "—" : daily ? amount : "日均 " + amount);
+        total.setText(!hasRecords ? "—" : amount);
         String compared = "";
         if (data.difference != null) {
             String earlier = daily ? "较昨日同期" : "较上周期日均";
@@ -491,8 +408,9 @@ public final class MainActivity extends Activity {
             compared = "按 " + data.recordedBuckets + " 天记录计算";
         }
         comparison.setText(compared);
-        chartSelection.setText(hasRecords ? "" : "该时段暂无使用记录");
-        chartSelection.setVisibility(hasRecords ? View.GONE : View.VISIBLE);
+        comparison.setVisibility(compared.isEmpty() ? View.GONE : View.VISIBLE);
+        chartSelection.setText(!hasRecords ? "该时段暂无使用记录"
+                : daily ? "每小时使用时长" : "每日使用时长 · 横线为日均");
         usageChart.show(data, index -> {
             String time = data.period == Period.DAY
                     ? clockRange(data.startDate.atStartOfDay(UsageStore.REPORT_ZONE).toInstant().toEpochMilli()
@@ -516,21 +434,12 @@ public final class MainActivity extends Activity {
         for (Map.Entry<String, Long> app : apps) {
             int bar = (int) (app.getValue() * 1000 / max);
             rows.add(new RecordRow(appIdentity(app.getKey()).label, "", duration(app.getValue()),
-                    bar, null, app.getKey()));
+                    bar, app.getKey()));
         }
-        rankingHeading.setText(daily ? "应用排行" : data.period.days + " 天应用排行");
-        rankingHeading.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
+        empty.setText("该时段暂无使用记录");
+        empty.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+        rankingHeading.setVisibility(daily || rows.isEmpty() ? View.GONE : View.VISIBLE);
         adapter.replace(rows);
-    }
-
-    private void renderDay(UsageStore.Day data) {
-        shownDay = data;
-        total.setText(data.sessions.isEmpty() ? "—" : duration(data.total));
-        status.setText(savedLabel(data.importedThrough));
-        refresh.setEnabled(allowed);
-        empty.setText("当天暂无使用记录");
-        empty.setVisibility(data.sessions.isEmpty() ? View.VISIBLE : View.GONE);
-        renderTimeline(data);
     }
 
     private void renderTimeline(UsageStore.Day day) {
@@ -539,7 +448,6 @@ public final class MainActivity extends Activity {
         List<Hour> hours = day.sessions.isEmpty() ? Collections.emptyList()
                 : UsageTimeline.hourlySummary(day.sessions, from, end,
                         Math.min(day.importedThrough, System.currentTimeMillis()), desktopPackages);
-        if (recordList.getAdapter() != hourAdapter) recordList.setAdapter(hourAdapter);
         hourAdapter.replace(day.date, hours);
     }
 
@@ -550,7 +458,7 @@ public final class MainActivity extends Activity {
         for (Session session : UsageTimeline.joinedForDisplay(hour.sessions)) {
             RecordRow row = new RecordRow(appIdentity(session.app).label,
                     clockRange(session.start, session.end, date, SECONDS), duration(session.duration()),
-                    NO_BAR, null, session.app);
+                    NO_BAR, session.app);
             details.add(row);
             if (session.duration() >= UsageTimeline.SHORT_SESSION_MILLIS) main.add(row);
         }
@@ -584,32 +492,18 @@ public final class MainActivity extends Activity {
     }
 
     private void changeView(boolean timeline) {
-        if (timelineSelected() == timeline) return;
-        if (page == Page.DAY) detailTimeline = timeline;
-        else todayTimeline = timeline;
+        if (todayTimeline == timeline) return;
+        todayTimeline = timeline;
         showPage(false);
     }
 
     private boolean timelineSelected() {
-        return page == Page.DAY ? detailTimeline : todayTimeline;
+        return statisticsPeriod == Period.DAY && todayTimeline;
     }
 
     private void syncViewButtons() {
         selectStyle(byApp, !timelineSelected());
         selectStyle(byTime, timelineSelected());
-    }
-
-    private void showDate(LocalDate date) {
-        detailDate = date;
-        statisticsDate = null;
-        statisticsPeriod = Period.DAY;
-        navigate(Page.DAY);
-    }
-
-    private void chooseDate() {
-        LocalDate today = LocalDate.now(UsageStore.REPORT_ZONE);
-        LocalDate initial = page == Page.DAY ? detailDate : today;
-        pickDate(initial, this::showDate);
     }
 
     private void pickDate(LocalDate initial, Consumer<LocalDate> action) {
@@ -624,42 +518,35 @@ public final class MainActivity extends Activity {
     private void showSettings() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = column();
-        body.setPadding(dp(24), dp(10), dp(24), dp(24));
+        body.setPadding(dp(20), dp(4), dp(20), dp(24));
         scroll.addView(body);
 
-        LinearLayout capture = settingsCard("时间记录");
+        LinearLayout capture = settingsCard("手机采集");
         TextView access = label(allowed ? "使用情况访问已开启" : "使用情况访问未开启", 15, MUTED, false);
         LinearLayout permission = row();
         permission.addView(access, new LinearLayout.LayoutParams(0, -2, 1));
         permission.addView(button(allowed ? "管理权限" : "去授权", this::openUsagePermission));
         capture.addView(permission);
-        Switch backfill = new Switch(this);
-        backfill.setText("后台定期补存");
-        backfill.setTextColor(INK);
-        backfill.setTextSize(16);
-        backfill.setMinHeight(dp(48));
-        backfill.setChecked(preferences.getBoolean(BACKFILL, true));
-        backfill.setEnabled(allowed);
-        capture.addView(backfill);
-        TextView jobStatus = label(backfillLabel(), 14, MUTED, false);
-        capture.addView(jobStatus);
-        backfill.setOnCheckedChangeListener((view, checked) -> {
-            preferences.edit().putBoolean(BACKFILL, checked).apply();
-            configureBackfill();
-            jobStatus.setText(backfillLabel());
-        });
+        addGap(capture, label(backfillLabel(), 14, MUTED, false), 4);
+        addGap(capture, button("运行日志", () -> navigate(Page.LOGS)), 6);
         addGap(body, capture, 4);
 
-        LinearLayout sync = settingsCard("同步到 GouYe");
+        LinearLayout sync = settingsCard("远程上传");
         syncStatus = label("", 14, MUTED, false);
         addGap(sync, syncStatus, 8);
-        LinearLayout syncActions = row();
+        LinearLayout syncActions = getResources().getConfiguration().fontScale > 1.3f ? column() : row();
         syncNow = button("立即同步", this::uploadToGouye);
         selectStyle(syncNow, true);
         syncAccount = button("登录 GouYe", this::openSyncAccount);
-        syncActions.addView(syncNow);
-        syncActions.addView(syncAccount);
+        syncActions.addView(syncNow, new LinearLayout.LayoutParams(
+                syncActions.getOrientation() == LinearLayout.VERTICAL ? -1 : 0, -2, 1));
+        syncActions.addView(syncAccount, new LinearLayout.LayoutParams(
+                syncActions.getOrientation() == LinearLayout.VERTICAL ? -1 : 0, -2, 1));
         addGap(sync, syncActions, 8);
+        autoSyncButton = button("", this::changeAutoSync);
+        addGap(sync, autoSyncButton, 4);
+        addGap(sync, label("开启后随时间记录上传近 7 天运行日志。", 13, MUTED, false), 4);
+        addGap(sync, label("截图通过系统分享菜单发送到狗爷。", 13, MUTED, false), 8);
         addGap(body, sync, 16);
 
         LinearLayout releases = settingsCard("应用更新");
@@ -677,6 +564,76 @@ public final class MainActivity extends Activity {
         content.addView(scroll);
         updateControls();
         updateSyncControls();
+    }
+
+    private static final int EXPORT_LOG = 126;
+
+    private void showLogs(int request) {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = column();
+        body.setPadding(dp(20), dp(4), dp(20), dp(24));
+        scroll.addView(body);
+        LinearLayout status = settingsCard("本机状态  ·  " + updater.versionName());
+        TextView summary = label("正在读取…", 14, MUTED, false);
+        summary.setLineSpacing(dp(5), 1);
+        addGap(status, summary, 10);
+        LinearLayout actions = row();
+        Button export = button("导出日志", () -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE,
+                            "狗爷运行日志-" + LocalDate.now(UsageStore.REPORT_ZONE) + ".txt");
+            try { startActivityForResult(intent, EXPORT_LOG); }
+            catch (android.content.ActivityNotFoundException e) {
+                Toast.makeText(this, "没有可用的文件管理器", Toast.LENGTH_SHORT).show();
+            }
+        });
+        selectStyle(export, true);
+        actions.addView(export, new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(button("刷新", () -> showPage(false)), new LinearLayout.LayoutParams(0, -2, 1));
+        addGap(status, actions, 12);
+        addGap(body, status, 4);
+        LinearLayout recent = settingsCard("最近 7 天");
+        addGap(recent, label("北京时间 · 显示最近 200 条，导出包含全部", 13, MUTED, false), 4);
+        TextView entries = label("", 14, INK, false);
+        entries.setLineSpacing(dp(2), 1);
+        entries.setTextIsSelectable(true);
+        addGap(recent, entries, 14);
+        addGap(body, recent, 16);
+        content.addView(scroll);
+        usageWorker.execute(() -> {
+            try {
+                RunLog.Snapshot log = RunLog.snapshot(this, false);
+                String report = "使用情况权限    " + (UsageStore.hasAccess(this) ? "已开启" : "已关闭")
+                        + "\n自动同步            " + (gouyeSync.autoSyncEnabled() ? "已开启" : "已关闭")
+                        + "\n最近后台执行    " + RunLog.time(log.background)
+                        + "\n最近采集完成    " + RunLog.time(log.collected)
+                        + "\n最近上传成功    " + RunLog.time(gouyeSync.lastSync())
+                        + "\n定时同步最早    " + MorningUploadJob.nextTask(this)
+                        + "\n待上传日志        " + log.pending + " 条";
+                runOnUiThread(() -> {
+                    if (isDestroyed() || request != pendingRead) return;
+                    summary.setText(report);
+                    entries.setText(log.lines.isEmpty() ? "暂无记录" : log.lines.trim());
+                });
+            } catch (Exception e) { runOnUiThread(() -> summary.setText("读取失败，请刷新重试")); }
+        });
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != EXPORT_LOG || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        usageWorker.execute(() -> {
+            boolean ok = false;
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException();
+                String text = "狗爷运行日志 · 最近 7 天 · 北京时间\n" + RunLog.snapshot(this, true).lines;
+                out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ok = true;
+            } catch (Exception e) { ok = false; }
+            String message = ok ? "日志已导出" : "导出失败，请重试";
+            runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
+        });
     }
 
     private void openSyncAccount() {
@@ -703,7 +660,7 @@ public final class MainActivity extends Activity {
                     syncWorker.execute(() -> {
                         try {
                             gouyeSync.signIn(enteredServer, enteredAccount, enteredPassword);
-                            finishSync("已连接，点「立即同步」上传");
+                            finishSync("已连接，可立即同步时间记录");
                         } catch (IOException | RuntimeException error) {
                             finishSync(syncFailure(error));
                         }
@@ -713,8 +670,8 @@ public final class MainActivity extends Activity {
             dialog.setNeutralButton("退出登录", (ignored, action) -> {
                 syncBusy = true;
                 syncWorker.execute(() -> {
-                    gouyeSync.signOut();
-                    finishSync("已退出登录");
+                    try { gouyeSync.signOut(); finishSync("已退出登录"); }
+                    catch (IOException error) { finishSync("已退出登录，服务器撤销同步凭证未确认"); }
                 });
             });
         }
@@ -736,7 +693,7 @@ public final class MainActivity extends Activity {
         updateSyncControls();
         syncWorker.execute(() -> {
             try {
-                finishSync(gouyeSync.uploadSavedDays(store));
+                finishSync(gouyeSync.uploadTimeline(store));
             } catch (IOException | RuntimeException error) {
                 finishSync(syncFailure(error));
             }
@@ -749,11 +706,30 @@ public final class MainActivity extends Activity {
         return "同步失败，请重试";
     }
 
+    private void changeAutoSync() {
+        if (syncBusy) return;
+        boolean enable = !gouyeSync.autoSyncEnabled();
+        syncBusy = true;
+        updateSyncControls();
+        syncWorker.execute(() -> {
+            try {
+                if (enable) gouyeSync.enableUsageSync();
+                else gouyeSync.disableUsageSync();
+            } catch (IOException error) {
+                RunLog.add(this, "error", enable ? "开启自动同步失败" : "撤销同步授权未确认");
+                gouyeSync.setUsageSyncStatus(enable ? syncFailure(error) : "手机已停止同步，服务器撤销未确认");
+            }
+            finishSync("");
+        });
+    }
+
     private void finishSync(String message) {
+        RunLog.observe(this);
         runOnUiThread(() -> {
             if (isDestroyed()) return;
             syncBusy = false;
             syncMessage = message;
+            MorningUploadJob.configure(this, "设置变更");
             updateSyncControls();
         });
     }
@@ -761,30 +737,35 @@ public final class MainActivity extends Activity {
     private void updateSyncControls() {
         if (page != Page.SETTINGS || syncStatus == null) return;
         boolean connected = gouyeSync.isSignedIn();
-        String status = connected ? "已登录 " + gouyeSync.username() : "登录后可手动上传使用记录";
+        String status = connected ? "已登录 " + gouyeSync.username() : "登录 GouYe 后可同步";
         long last = gouyeSync.lastSync();
         if (last > 0) {
             java.time.ZonedDateTime time = Instant.ofEpochMilli(last).atZone(UsageStore.REPORT_ZONE);
-            status += "\n上次同步 " + DATE.format(time) + " " + CLOCK.format(time);
+            status += "\n上次上传成功 " + DATE.format(time) + " " + CLOCK.format(time);
         }
+        boolean enabled = gouyeSync.autoSyncEnabled();
+        status += enabled ? "\n时间记录自动同步已开启" : "\n时间记录自动同步已关闭";
+        String state = gouyeSync.usageSyncStatus();
+        if (!state.isEmpty()) status += "\n" + state;
         if (!syncMessage.isEmpty()) status += "\n" + syncMessage;
         syncStatus.setText(status);
-        syncNow.setVisibility(connected ? View.VISIBLE : View.GONE);
-        syncNow.setEnabled(!syncBusy);
+        syncNow.setVisibility((connected || enabled) ? View.VISIBLE : View.GONE);
+        syncNow.setEnabled(!syncBusy && allowed);
         syncAccount.setText(connected ? "管理登录" : "登录 GouYe");
         syncAccount.setEnabled(!syncBusy);
+        autoSyncButton.setText(enabled ? "关闭自动同步" : "开启自动同步");
+        autoSyncButton.setEnabled(!syncBusy && (enabled || (connected && allowed)));
     }
 
     private void configureBackfill() {
         allowed = UsageStore.hasAccess(this);
-        scheduled = UsageBackupJob.configure(this, preferences.getBoolean(BACKFILL, true));
+        scheduled = UsageBackupJob.configure(this);
     }
 
     private String backfillLabel() {
-        if (!allowed) return "授权后可开启后台补存";
+        if (!allowed) return "授权后自动在后台保存";
         if (scheduled) return "约每两小时由系统择机保存";
-        return preferences.getBoolean(BACKFILL, true)
-                ? "后台任务未启用，打开狗爷时仍可补存" : "打开狗爷或手动刷新时补存";
+        return "后台任务暂不可用，打开狗爷时仍会保存";
     }
 
     private void openUsagePermission() {
@@ -872,7 +853,7 @@ public final class MainActivity extends Activity {
         java.time.ZonedDateTime moment = Instant.ofEpochMilli(millis).atZone(UsageStore.REPORT_ZONE);
         String when = CLOCK.format(moment);
         if (!moment.toLocalDate().equals(LocalDate.now(UsageStore.REPORT_ZONE))) when = DATE.format(moment) + " " + when;
-        return "上次保存 " + when;
+        return "手机记录保存于 " + when;
     }
 
     private static String clockRange(long start, long end, LocalDate date, DateTimeFormatter clock) {
@@ -899,7 +880,7 @@ public final class MainActivity extends Activity {
         LinearLayout card = column();
         card.setBackground(shape(WHITE, 18));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.addView(label(heading, 18, INK, true));
+        card.addView(label(heading, 16, INK, true));
         return card;
     }
 
@@ -950,6 +931,7 @@ public final class MainActivity extends Activity {
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinHeight(dp(44));
+        button.setMinimumHeight(dp(44));
         button.setPadding(dp(12), 0, dp(12), 0);
         button.setStateListAnimator(null);
         selectStyle(button, false);
@@ -979,15 +961,13 @@ public final class MainActivity extends Activity {
         final String subtitle;
         final String value;
         final int bar;
-        final LocalDate date;
         final String app;
 
-        RecordRow(String label, String subtitle, String value, int bar, LocalDate date, String app) {
+        RecordRow(String label, String subtitle, String value, int bar, String app) {
             this.label = label;
             this.subtitle = subtitle;
             this.value = value;
             this.bar = bar;
-            this.date = date;
             this.app = app;
         }
     }
@@ -1004,7 +984,7 @@ public final class MainActivity extends Activity {
         @Override public RecordRow getItem(int index) { return records.get(index); }
         @Override public long getItemId(int index) { return index; }
         @Override public boolean areAllItemsEnabled() { return false; }
-        @Override public boolean isEnabled(int index) { return getItem(index).date != null; }
+        @Override public boolean isEnabled(int index) { return false; }
 
         @Override public View getView(int index, View previous, ViewGroup parent) {
             RecordCell cell = previous == null ? new RecordCell() : (RecordCell) previous;
@@ -1042,19 +1022,24 @@ public final class MainActivity extends Activity {
         private final TextView time;
         private final TextView total;
         private final TextView other;
+        private final TextView hourLabel;
 
         HourCell() {
             super(MainActivity.this);
-            setOrientation(VERTICAL);
-            setPadding(0, dp(3), 0, dp(8));
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.TOP);
+            setPadding(0, dp(4), 0, dp(8));
+            hourLabel = label("", 12, MUTED, false);
+            hourLabel.setPadding(0, dp(13), 0, 0);
+            addView(hourLabel, new LinearLayout.LayoutParams(dp(43), -2));
             card = column();
             card.setPadding(dp(14), dp(11), dp(14), dp(11));
-            addView(card);
+            addView(card, new LinearLayout.LayoutParams(0, -2, 1));
             LinearLayout header = row();
-            time = label("", 15, INK, true);
+            time = label("", 13, INK, false);
             time.setAccessibilityHeading(true);
             header.addView(time, new LinearLayout.LayoutParams(0, -2, 1));
-            total = label("", 14, GREEN, true);
+            total = label("", 13, GREEN, false);
             total.setPadding(dp(8), 0, 0, 0);
             header.addView(total);
             card.addView(header);
@@ -1066,17 +1051,18 @@ public final class MainActivity extends Activity {
 
         void bind(LocalDate date, Hour hour) {
             boolean recorded = hour.total > 0;
-            card.setBackground(shape(recorded ? WHITE : TINT, 14));
+            hourLabel.setText(CLOCK.format(Instant.ofEpochMilli(hour.start).atZone(UsageStore.REPORT_ZONE)));
+            card.setBackground(shape(recorded ? WHITE : Color.TRANSPARENT, 14));
             time.setText(clockRange(hour.start, hour.end, date,
                     hour.end - hour.start < 60_000 ? SECONDS : CLOCK));
             time.setTextColor(recorded ? INK : MUTED);
             total.setTextColor(recorded ? GREEN : MUTED);
-            total.setText(recorded ? summaryDuration(hour.total) + "  ›" : "无使用记录");
+            total.setText(recorded ? summaryDuration(hour.total) : "无使用记录");
             apps.removeAllViews();
             other.setVisibility(hour.other > 0 ? VISIBLE : GONE);
             if (hour.other > 0) other.setText("其他 " + summaryDuration(hour.other));
 
-            int columns = getResources().getConfiguration().screenWidthDp < 350
+            int columns = getResources().getConfiguration().screenWidthDp < 420
                     || getResources().getConfiguration().fontScale > 1.3f ? 1 : 2;
             ArrayList<Map.Entry<String, Long>> visible = new ArrayList<>(hour.mainApps.entrySet());
             for (int i = 0; i < visible.size(); i += columns) {
@@ -1127,6 +1113,10 @@ public final class MainActivity extends Activity {
             addView(icon, new FrameLayout.LayoutParams(-1, -1));
             initial = label("", 14, GREEN, true);
             initial.setGravity(Gravity.CENTER);
+            initial.setIncludeFontPadding(false);
+            initial.setMaxLines(1);
+            initial.setAutoSizeTextTypeUniformWithConfiguration(8, 14, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP);
             initial.setBackground(shape(TINT, 9));
             addView(initial, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -1146,7 +1136,6 @@ public final class MainActivity extends Activity {
         private final TextView trailing;
         private final AppIcon iconSlot;
         private final ProgressBar progress;
-        private final View divider;
 
         RecordCell() {
             super(MainActivity.this);
@@ -1159,36 +1148,31 @@ public final class MainActivity extends Activity {
             iconSize.rightMargin = dp(10);
             line.addView(iconSlot, iconSize);
             LinearLayout leading = column();
-            name = label("", 15, INK, true);
+            name = label("", 15, INK, false);
             name.setMaxLines(2);
             name.setEllipsize(TextUtils.TruncateAt.END);
             leading.addView(name);
             subtitle = label("", 13, MUTED, false);
             leading.addView(subtitle);
             line.addView(leading, new LinearLayout.LayoutParams(0, -2, 1));
-            trailing = label("", 14, GREEN, false);
+            trailing = label("", 13, MUTED, false);
             trailing.setPadding(dp(12), 0, 0, 0);
             line.addView(trailing);
             addView(line);
             progress = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
-            progress.setProgressTintList(ColorStateList.valueOf(GREEN));
+            progress.setProgressTintList(ColorStateList.valueOf(0xff7d9f8c));
             progress.setProgressBackgroundTintList(ColorStateList.valueOf(LINE));
             progress.setMax(1000);
-            LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, dp(5));
-            bar.topMargin = dp(6);
+            LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, dp(3));
+            bar.topMargin = dp(7);
+            bar.leftMargin = dp(40);
             addView(progress, bar);
-            divider = new View(MainActivity.this);
-            divider.setBackgroundColor(LINE);
-            LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(-1, dp(1));
-            rule.topMargin = dp(6);
-            addView(divider, rule);
         }
 
         void bind(RecordRow item) {
             name.setText(item.label);
             subtitle.setText(item.subtitle);
             subtitle.setVisibility(item.subtitle.isEmpty() ? GONE : VISIBLE);
-            divider.setVisibility(item.subtitle.isEmpty() ? VISIBLE : GONE);
             iconSlot.setVisibility(item.app == null ? GONE : VISIBLE);
             if (item.app != null) iconSlot.bind(appIdentity(item.app));
             trailing.setText(item.value);

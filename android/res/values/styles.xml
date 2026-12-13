@@ -2,10 +2,10 @@
     <color name="launcher_background">#17463C</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#17463C</item>
-        <item name="android:windowBackground">#FBFAF7</item>
-        <item name="android:statusBarColor">#FBFAF7</item>
-        <item name="android:navigationBarColor">#FBFAF7</item>
+        <item name="android:colorAccent">#205B49</item>
+        <item name="android:windowBackground">#F6F8F3</item>
+        <item name="android:statusBarColor">#F6F8F3</item>
+        <item name="android:navigationBarColor">#F6F8F3</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
