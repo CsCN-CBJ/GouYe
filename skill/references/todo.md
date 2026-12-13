@@ -4,7 +4,7 @@
 
 | 用户意图 | 提取参数 | 调用 API |
 |---------|---------|---------|
-| 添加待办 | title, domain(work/life), project_id?, due_at?, tag_ids? | `POST /api/todos` |
+| 添加待办 | title, domain(work/life), project_id?, due_at?, tag_ids?, status?, comment? | `POST /api/todos` |
 | 查看待办 | domain?, status?, project_id?, tag_id? | `GET /api/todos` |
 | 按项目查看 | domain?, group_by='project' | `GET /api/todos?group_by=project` |
 | 修改待办 | todo_id + 变更字段（含 status） | `PUT /api/todos/:id` |
@@ -34,9 +34,9 @@
 | 场景 | 规则 |
 |------|------|
 | 创建 TODO | 可选，不传为 NULL，传空字符串等价 NULL |
-| 更新 TODO | **必填**，不想改时传原值 |
+| 更新 TODO | 可选；不传保留原值，空字符串清空；不接受 null |
 | 长度限制 | 最大 500 字符，超出返回 400 |
-| 语义 | **常驻备注**（非 commit message），每次 PUT 覆盖 |
+| 语义 | **常驻备注**（非 commit message），仅显式传入时覆盖；旧进展查版本历史，不重复抄入当前备注 |
 
 ## 查询参数
 
@@ -55,7 +55,7 @@
 
 | 状态 | 含义 |
 |------|------|
-| `not_started` | 未开始（默认状态） |
+| `not_started` | 未开始，创建时可显式指定；未传 status 时为兼容旧调用默认进行中 |
 | `in_progress` | 进行中 |
 | `blocked` | 阻塞 |
 | `completed` | 已完成 |
@@ -100,3 +100,5 @@
 
 - `GET /api/todos/:id` 返回里包含 `current_version` 字段
 - 历史每条记录包含：`version_number / title / status / tag_ids / comment / created_at` 等
+- 版本列表及单版本详情新增计算字段 `change_summary` 和 `changes`；差异按实际前一版计算，与列表截断或排序无关。完整快照保留，不删除旧版本。
+- 创建任务和初始版本、更新任务和新版本均在同一事务中保存。状态与备注同时修改只新增一版，无实际变化时不写版本或刷新更新时间。

@@ -1,4 +1,5 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../prisma.js';
 import { successResponse, errorResponse } from '../utils.js';
 import { validateQueryParams, escapeLikePattern, applyKeywordFilter } from '../utils/validateQuery.js';
@@ -70,8 +71,8 @@ function versionToDict(v: any) {
 
 // ─── Versioning helpers ───────────────────────────────────────────────────────
 
-async function getLatestVersionNumber(todoId: number): Promise<number | null> {
-  const latest = await prisma.todoVersion.findFirst({
+async function getLatestVersionNumber(todoId: number, client: Prisma.TransactionClient = prisma): Promise<number | null> {
+  const latest = await client.todoVersion.findFirst({
     where: { todoId },
     orderBy: { versionNumber: 'desc' },
     select: { versionNumber: true },
@@ -84,10 +85,11 @@ async function createTodoVersion(
   todo: any,
   tagIds: number[],
   comment: string | null,
+  client: Prisma.TransactionClient = prisma,
 ): Promise<void> {
-  const last = await getLatestVersionNumber(todoId);
+  const last = await getLatestVersionNumber(todoId, client);
   const nextVersion = (last ?? 0) + 1;
-  await prisma.todoVersion.create({
+  await client.todoVersion.create({
     data: {
       todoId,
       versionNumber: nextVersion,
@@ -102,6 +104,33 @@ async function createTodoVersion(
       createdAt: new Date(),
     },
   });
+}
+
+const validStatuses = ['not_started', 'in_progress', 'blocked', 'completed', 'cancelled'];
+
+function versionWithChanges(version: any, previous: any) {
+  const snapshot = versionToDict(version);
+  const changes: Record<string, { before: any; after: any }> = {};
+  if (!previous) {
+    return { ...snapshot, changes, change_summary: version.versionNumber === 1 ? '创建需求' : '历史快照' };
+  }
+  const before = versionToDict(previous);
+  const labels = { title: '标题', status: '状态', domain: '域', project_id: '项目', due_at: '截止时间', completed_at: '完成时间', comment: '备注', tag_ids: '标签' };
+  for (const field of Object.keys(labels) as Array<keyof typeof labels>) {
+    const oldValue = before[field];
+    const newValue = snapshot[field];
+    const normalize = (value: any) => field === 'tag_ids'
+      ? [...(value ?? [])].sort((left: number, right: number) => left - right)
+      : field === 'comment' ? value ?? '' : value;
+    if (JSON.stringify(normalize(oldValue)) !== JSON.stringify(normalize(newValue))) {
+      changes[field] = { before: oldValue, after: newValue };
+    }
+  }
+  const summary = Object.keys(changes)
+    .filter((field) => field !== 'completed_at' || !changes.status)
+    .map((field) => `${labels[field as keyof typeof labels]}更新`)
+    .join('、') || '无字段变化';
+  return { ...snapshot, changes, change_summary: summary };
 }
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
@@ -177,9 +206,18 @@ todoRouter.get('/', async (req: Request, res: Response) => {
 });
 
 // POST /api/todos
-todoRouter.post('/', async (req: Request, res: Response) => {
+todoRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
   const userId = Number(req.userId!);
-  const { title, domain, project_id, due_at, comment, tag_ids } = req.body;
+  const { title, domain, project_id, due_at, comment, tag_ids, status = 'in_progress' } = req.body;
+
+  if (!validStatuses.includes(status)) {
+    const result = errorResponse('invalid status', 400);
+    return res.status(result.statusCode).json(result.body);
+  }
+  if (comment !== undefined && comment !== null && (typeof comment !== 'string' || comment.length > 500)) {
+    const result = errorResponse('comment must be a string of at most 500 characters', 400);
+    return res.status(result.statusCode).json(result.body);
+  }
 
   if (!title || !domain) {
     const r = errorResponse('title and domain are required');
@@ -221,29 +259,37 @@ todoRouter.post('/', async (req: Request, res: Response) => {
     }
   }
 
-  const todo = await prisma.todo.create({
-    data: {
-      userId,
-      domain,
-      projectId: resolvedProjectId,
-      title,
-      status: 'in_progress',
-      dueAt,
-      comment: resolvedComment,
-      createdAt: now,
-      updatedAt: now,
-      todoTags: tagIdsBigInt.length > 0
-        ? { create: tagIdsBigInt.map((tagId) => ({ tagId })) }
-        : undefined,
-    },
-    include: { project: true, todoTags: { include: { tag: true } } },
-  });
+  try {
+    const todo = await prisma.$transaction(async (client) => {
+      const created = await client.todo.create({
+        data: {
+          userId,
+          domain,
+          projectId: resolvedProjectId,
+          title,
+          status,
+          completedAt: status === 'completed' ? now : null,
+          dueAt,
+          comment: resolvedComment,
+          createdAt: now,
+          updatedAt: now,
+          todoTags: tagIdsBigInt.length > 0
+            ? { create: tagIdsBigInt.map((tagId) => ({ tagId })) }
+            : undefined,
+        },
+        include: { project: true, todoTags: { include: { tag: true } } },
+      });
 
-  await createTodoVersion(todo.id, todo, tagIdsBigInt, resolvedComment);
+      await createTodoVersion(created.id, created, tagIdsBigInt, resolvedComment, client);
+      return created;
+    });
 
-  const currentVersion = await getLatestVersionNumber(todo.id);
-  const r = successResponse(todoToDict(todo, currentVersion));
-  res.status(201).json(r.body);
+    const currentVersion = await getLatestVersionNumber(todo.id);
+    const r = successResponse(todoToDict(todo, currentVersion));
+    res.status(201).json(r.body);
+  } catch (error) {
+    next(error);
+  }
 });
 
 // GET /api/todos/:todoId
@@ -267,128 +313,139 @@ todoRouter.get('/:todoId', async (req: Request, res: Response) => {
 });
 
 // PUT /api/todos/:todoId
-todoRouter.put('/:todoId', async (req: Request, res: Response) => {
+todoRouter.put('/:todoId', async (req: Request, res: Response, next: NextFunction) => {
   const userId = Number(req.userId!);
   const todoId = Number(req.params.todoId);
 
-  const todo = await prisma.todo.findFirst({
-    where: { id: todoId, userId },
-    include: { todoTags: true },
-  });
-  if (!todo) {
-    const r = errorResponse('todo not found', 404);
-    return res.status(r.statusCode).json(r.body);
-  }
-
-  const { title, domain, project_id, due_at, comment, tag_ids, status } = req.body;
-
-  // comment 必填校验
-  if (comment === undefined || comment === null) {
-    const r = errorResponse('comment is required', 400);
-    return res.status(r.statusCode).json(r.body);
-  }
-  if (typeof comment === 'string' && comment.length > 500) {
-    const r = errorResponse('comment too long (max 500)', 400);
-    return res.status(r.statusCode).json(r.body);
-  }
-
-  if (req.body.project_name !== undefined) {
-    const r = errorResponse('project_name is no longer supported, create project first via POST /api/projects');
-    return res.status(r.statusCode).json(r.body);
-  }
-
-  const changes: string[] = [];
-  const updateData: any = { updatedAt: new Date() };
-
-  // ── status ──
-  if (status !== undefined) {
-    const validStatuses = ['not_started', 'in_progress', 'blocked', 'completed', 'cancelled'];
-    if (!validStatuses.includes(status)) {
-      const r = errorResponse(`invalid status: ${status}`);
-      return res.status(r.statusCode).json(r.body);
-    }
-    if (status !== todo.status) {
-      updateData.status = status;
-      if (status === 'completed') {
-        updateData.completedAt = new Date();
-      } else if (todo.status === 'completed') {
-        updateData.completedAt = null;
+  try {
+    const result = await prisma.$transaction(async (client) => {
+      const todo = await client.todo.findFirst({
+        where: { id: todoId, userId },
+        include: { todoTags: true },
+      });
+      if (!todo) {
+        const r = errorResponse('todo not found', 404);
+        return r;
       }
-      changes.push('status');
-    }
-  }
 
-  if (title !== undefined && title !== todo.title) {
-    updateData.title = title;
-    changes.push('title');
-  }
-  if (domain !== undefined && domain !== todo.domain) {
-    updateData.domain = domain;
-    changes.push('domain');
-  }
-  if (due_at !== undefined) {
-    let newDueAt: Date | null = null;
-    if (due_at) {
-      try {
-        newDueAt = parseLocalDateTime(due_at);
-      } catch (e: any) {
-        const r = errorResponse(e.message, 400);
-        return res.status(400).json(r.body);
+      const { title, domain, project_id, due_at, comment, tag_ids, status } = req.body;
+
+      if (comment !== undefined && typeof comment !== 'string') {
+        return errorResponse('comment must be a string', 400);
       }
-    }
-    const oldStr = todo.dueAt ? todo.dueAt.toISOString() : null;
-    const newStr = newDueAt ? newDueAt.toISOString() : null;
-    if (oldStr !== newStr) {
-      updateData.dueAt = newDueAt;
-      changes.push('due_at');
-    }
-  }
-  // comment 总是写入（PUT 必填已校验），变化时记入 changes
-  const resolvedComment = typeof comment === 'string' ? comment : '';
-  if (resolvedComment !== (todo.comment ?? '')) {
-    changes.push('comment');
-  }
-  updateData.comment = resolvedComment;
-
-  if (project_id !== undefined) {
-    const newProjId = project_id != null ? Number(project_id) : null;
-    if (newProjId !== null) {
-      const exists = await prisma.project.findFirst({ where: { id: newProjId, userId } });
-      if (!exists) {
-        const r = errorResponse('project not found', 404);
-        return res.status(r.statusCode).json(r.body);
+      if (typeof comment === 'string' && comment.length > 500) {
+        const r = errorResponse('comment too long (max 500)', 400);
+        return r;
       }
-    }
-    if (String(newProjId) !== String(todo.projectId)) changes.push('project');
-    updateData.projectId = newProjId;
+
+      if (req.body.project_name !== undefined) {
+        const r = errorResponse('project_name is no longer supported, create project first via POST /api/projects');
+        return r;
+      }
+
+      const changes: string[] = [];
+      const updateData: any = { updatedAt: new Date() };
+
+      // ── status ──
+      if (status !== undefined) {
+        if (!validStatuses.includes(status)) {
+          const r = errorResponse(`invalid status: ${status}`);
+          return r;
+        }
+        if (status !== todo.status) {
+          updateData.status = status;
+          if (status === 'completed') {
+            updateData.completedAt = new Date();
+          } else if (todo.status === 'completed') {
+            updateData.completedAt = null;
+          }
+          changes.push('status');
+        }
+      }
+
+      if (title !== undefined && title !== todo.title) {
+        updateData.title = title;
+        changes.push('title');
+      }
+      if (domain !== undefined && domain !== todo.domain) {
+        updateData.domain = domain;
+        changes.push('domain');
+      }
+      if (due_at !== undefined) {
+        let newDueAt: Date | null = null;
+        if (due_at) {
+          try {
+            newDueAt = parseLocalDateTime(due_at);
+          } catch (e: any) {
+            const r = errorResponse(e.message, 400);
+          return r;
+          }
+        }
+        const oldStr = todo.dueAt ? todo.dueAt.toISOString() : null;
+        const newStr = newDueAt ? newDueAt.toISOString() : null;
+        if (oldStr !== newStr) {
+          updateData.dueAt = newDueAt;
+          changes.push('due_at');
+        }
+      }
+      const resolvedComment = comment === undefined ? todo.comment : comment;
+      if ((resolvedComment ?? '') !== (todo.comment ?? '')) {
+        changes.push('comment');
+      }
+      updateData.comment = resolvedComment;
+
+      if (project_id !== undefined) {
+        const newProjId = project_id != null ? Number(project_id) : null;
+        if (newProjId !== null) {
+          const exists = await client.project.findFirst({ where: { id: newProjId, userId } });
+          if (!exists) {
+            const r = errorResponse('project not found', 404);
+            return r;
+          }
+        }
+        if (String(newProjId) !== String(todo.projectId)) changes.push('project');
+        updateData.projectId = newProjId;
+      }
+
+      let effectiveTagIds: number[] = todo.todoTags.map((tt) => tt.tagId);
+      if (tag_ids !== undefined) {
+        const newTagIds: number[] = (tag_ids as any[]).map((id: any) => Number(id));
+        const oldSorted = effectiveTagIds.map(String).sort().join(',');
+        const newSorted = newTagIds.map(String).sort().join(',');
+        if (oldSorted !== newSorted) changes.push('tags');
+        effectiveTagIds = newTagIds;
+        updateData.todoTags = {
+          deleteMany: {},
+          create: newTagIds.map((tagId) => ({ tagId })),
+        };
+      }
+
+      if (changes.length === 0) {
+        const current = await client.todo.findUnique({
+          where: { id: todoId },
+          include: { project: true, todoTags: { include: { tag: true } } },
+        });
+        return successResponse(todoToDict(current, await getLatestVersionNumber(todoId, client)));
+      }
+
+      const updated = await client.todo.update({
+        where: { id: todoId },
+        data: updateData,
+        include: { project: true, todoTags: { include: { tag: true } } },
+      });
+
+      if (changes.length > 0) {
+        await createTodoVersion(todoId, updated, effectiveTagIds, resolvedComment, client);
+      }
+
+      const currentVersion = await getLatestVersionNumber(todoId, client);
+      const r = successResponse(todoToDict(updated, currentVersion));
+      return r;
+    });
+    res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
   }
-
-  let effectiveTagIds: number[] = todo.todoTags.map((tt) => tt.tagId);
-  if (tag_ids !== undefined) {
-    const newTagIds: number[] = (tag_ids as any[]).map((id: any) => Number(id));
-    const oldSorted = effectiveTagIds.map(String).sort().join(',');
-    const newSorted = newTagIds.map(String).sort().join(',');
-    if (oldSorted !== newSorted) changes.push('tags');
-    effectiveTagIds = newTagIds;
-    updateData.todoTags = {
-      deleteMany: {},
-      create: newTagIds.map((tagId) => ({ tagId })),
-    };
-  }
-
-  const updated = await prisma.todo.update({
-    where: { id: todoId },
-    data: updateData,
-    include: { project: true, todoTags: { include: { tag: true } } },
-  });
-
-  if (changes.length > 0) {
-    await createTodoVersion(todoId, updated, effectiveTagIds, resolvedComment);
-  }
-
-  const currentVersion = await getLatestVersionNumber(todoId);
-  const r = successResponse(todoToDict(updated, currentVersion));
-  res.status(r.statusCode).json(r.body);
 });
 
 // DELETE /api/todos/:todoId
@@ -428,7 +485,11 @@ todoRouter.get('/:todoId/versions', async (req: Request, res: Response) => {
     take: limit,
   });
 
-  const r = successResponse(versions.map(versionToDict));
+  const previousVersions = await prisma.todoVersion.findMany({
+    where: { todoId, versionNumber: { in: versions.map((version) => version.versionNumber - 1) } },
+  });
+  const previousByNumber = new Map(previousVersions.map((version) => [version.versionNumber, version]));
+  const r = successResponse(versions.map((version) => versionWithChanges(version, previousByNumber.get(version.versionNumber - 1))));
   res.status(r.statusCode).json(r.body);
 });
 
@@ -452,6 +513,9 @@ todoRouter.get('/:todoId/versions/:versionNumber', async (req: Request, res: Res
     return res.status(r.statusCode).json(r.body);
   }
 
-  const r = successResponse(versionToDict(version));
+  const previous = await prisma.todoVersion.findUnique({
+    where: { todoId_versionNumber: { todoId, versionNumber: versionNumber - 1 } },
+  });
+  const r = successResponse(versionWithChanges(version, previous));
   res.status(r.statusCode).json(r.body);
 });

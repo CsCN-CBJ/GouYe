@@ -638,11 +638,12 @@
 | title | string | 是 | 标题 |
 | domain | string | 是 | `work` 或 `life` |
 | project_id | int | 否 | 已有项目 ID |
+| status | string | 否 | 初始状态，取值同更新接口；未传保持兼容，默认 `in_progress` |
 | due_at | string | 否 | 截止时间，ISO 格式 |
 | comment | string | 否 | 备注，不传为 NULL，空字符串等价 NULL |
 | tag_ids | int[] | 否 | 标签 ID 列表 |
 
-**说明：** 创建时自动写入 v1 版本快照。响应中包含 `current_version` 字段。
+**说明：** 创建任务和 v1 版本快照在同一事务中保存。可一次指定初始状态、备注；初始为 `completed` 时自动设置完成时间。响应中包含 `current_version` 字段。历史数据不迁移、不删除。
 
 **成功响应（201）**
 
@@ -660,23 +661,23 @@
 
 ### PUT /api/todos/:todoId
 
-更新 TODO（所有字段可选，含状态；comment 必填）
+更新 TODO（所有字段可选，状态与备注可同一次提交）
 
-**请求参数（comment 必填，其余可选）：**
+**请求参数（全部可选）：**
 ```json
 {
   "title": "string",
   "domain": "work|life",
   "project_id": 1,
   "due_at": "2026-06-10T00:00:00Z",
-  "comment": "本次变更说明",
+  "comment": "当前说明与进展",
   "tag_ids": [1, 2],
   "status": "in_progress|blocked|completed|cancelled"
 }
 ```
 
 **status 取值：**
-- `not_started` — 未开始（默认）
+- `not_started` — 未开始
 - `in_progress` — 进行中
 - `blocked` — 阻塞
 - `completed` — 已完成
@@ -687,11 +688,14 @@
 - 进入 `completed` 时 `completed_at` 自动置为当前时间
 - 离开 `completed` 时 `completed_at` 自动清空
 - 有字段变更（含 status）时自动写入版本快照
+- `comment` 不传保留原值；显式传空字符串清空备注；不接受 `null` 或其他非字符串值，最多500字符
+- 状态与备注同时变更只新增一个版本；无实际变化不新增版本，也不刷新更新时间
+- 任务变更和版本快照保存使用同一事务，失败时一并回滚
 
 **错误响应：**
 | 状态码 | message |
 |--------|---------|
-| 400 | comment is required |
+| 400 | comment must be a string |
 | 400 | comment too long (max 500) |
 | 400 | invalid status: `<value>` |
 | 400 | project_name is no longer supported, create project first via POST /api/projects |
@@ -704,6 +708,11 @@
 ### GET /api/todos/:todoId/versions
 
 获取版本历史
+
+保留原有完整快照字段，额外返回按相邻版本计算的 `change_summary` 和 `changes`。
+`change_summary` 用于紧凑展示，如“状态更新、备注更新”；`changes` 为字段到 `{before, after}` 的映射。
+创建版摘要为“创建需求”；即使使用 `limit` 截断列表，差异仍与该版本实际的前一版比较。
+电脑端待办卡片默认展示最近 5 条版本的编号、备注和日期，点击“更多历史”可查看更早的记录。编号取自服务端的 `version_number`，没有备注时显示“—”。
 
 **Query 参数：**
 | 参数 | 类型 | 必填 | 说明 |

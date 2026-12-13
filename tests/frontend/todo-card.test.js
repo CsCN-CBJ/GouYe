@@ -52,7 +52,7 @@ describe('TodoCard - version history', () => {
         const expandBtn = document.querySelector('[data-testid="version-expand"]');
         expect(expandBtn).toBeTruthy();
         expect(expandBtn.getAttribute('data-expanded')).toBe('false');
-        expect(expandBtn.textContent).toContain('还有 2 条');
+        expect(expandBtn.textContent).toContain('更多历史');
     });
 
     it('T11: clicking expand loads all versions and button changes', async () => {
@@ -60,7 +60,7 @@ describe('TodoCard - version history', () => {
         global.API = {
             get(path) {
                 calls.push(path);
-                if (path.includes('limit=5')) return Promise.resolve(mockVersions(7));
+                if (path.includes('limit=6')) return Promise.resolve(mockVersions(7));
                 if (path.includes('limit=200')) return Promise.resolve(mockVersions(10));
                 return Promise.resolve([]);
             }
@@ -115,10 +115,9 @@ describe('TodoCard - version history', () => {
         expect(errorEl.textContent).toContain('重试');
     });
 
-    // F1: 版本历史渲染显示 comment，不出现 Updated: / Initial version
-    it('F1: version history shows comment, not change_summary text', async () => {
+    it('F1: version history shows comments instead of change summaries or JSON', async () => {
         mockAPIGet({
-            '/todos/1/versions': mockVersions(3),
+            '/todos/1/versions': mockVersions(3).map(version => ({ ...version, change_summary: '备注更新' })),
         });
 
         TodoCard.STATE = {};
@@ -132,10 +131,12 @@ describe('TodoCard - version history', () => {
         expect(versionsHtml).not.toContain('Updated:');
         expect(versionsHtml).not.toContain('Initial version');
         expect(versionsHtml).toContain('创建');
+        expect(versionsHtml).not.toContain('备注更新');
+        expect(document.querySelector('.version-snapshot')).toBeNull();
+        expect(document.querySelector('[data-testid="version-list"] pre')).toBeNull();
     });
 
-    // F2: comment 为空的版本显示 —
-    it('F2: empty/null comment shows —', async () => {
+    it('F2: empty/null comments show a placeholder', async () => {
         const versionsWithNull = mockVersions(2);
         versionsWithNull[0].comment = null;
         versionsWithNull[1].comment = '';
@@ -154,5 +155,16 @@ describe('TodoCard - version history', () => {
         const summaries = document.querySelectorAll('.version-summary');
         expect(summaries[0].textContent.trim()).toBe('—');
         expect(summaries[1].textContent.trim()).toBe('—');
+    });
+
+    it('shows real version numbers and safely renders comments', async () => {
+        const versions = [{ version_number: 12, change_summary: '状态更新', comment: '<img src=x onerror=alert(1)>' }];
+        mockAPIGet({ '/todos/1/versions': versions });
+        TodoCard.STATE = {};
+        document.getElementById('page-content').innerHTML = TodoCard.renderCard(mockTodo({ id: 1 }));
+        await TodoCard.loadVersions(1);
+        expect(document.querySelector('.version-num').textContent).toBe('v12');
+        expect(document.querySelector('.version-summary').textContent).toBe('<img src=x onerror=alert(1)>');
+        expect(document.querySelector('.version-summary img')).toBeNull();
     });
 });

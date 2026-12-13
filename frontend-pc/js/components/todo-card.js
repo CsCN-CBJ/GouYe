@@ -91,7 +91,7 @@ const TodoCard = {
         listEl.innerHTML = '<div class="version-loading">加载历史...</div>';
 
         try {
-            const versions = await API.get(`/todos/${todoId}/versions?order=desc&limit=5`);
+            const versions = await API.get(`/todos/${todoId}/versions?order=desc&limit=6`);
             state.versions = Array.isArray(versions) ? versions : [];
             state.loading = false;
             this._renderHistory(todoId, listEl);
@@ -119,12 +119,13 @@ const TodoCard = {
         } else {
             for (let i = 0; i < maxShow; i++) {
                 const v = allVersions[i];
-                const vnum = allVersions.length - i;
+                const vnum = v.version_number;
                 const date = v.created_at ? new Date(v.created_at).toLocaleDateString() : '';
+                const escapeText = (value) => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
                 html += `
                     <div class="version-item" data-testid="version-item" data-version-number="${vnum}">
                         <span class="version-num">v${vnum}</span>
-                        <span class="version-summary">${v.comment || '—'}</span>
+                        <span class="version-summary">${escapeText(v.comment || '—')}</span>
                         <span class="version-date">${date}</span>
                     </div>
                 `;
@@ -132,8 +133,7 @@ const TodoCard = {
         }
 
         if (hasMore) {
-            const remaining = allVersions.length - 5;
-            const label = state.expanded ? '收起 ▴' : `还有 ${remaining} 条 ▾`;
+            const label = state.expanded ? '收起 ▴' : '更多历史 ▾';
             html += `
                 <button class="version-expand" data-testid="version-expand" data-expanded="${state.expanded}" onclick="TodoCard.toggleExpand('${todoId}')">
                     ${label}

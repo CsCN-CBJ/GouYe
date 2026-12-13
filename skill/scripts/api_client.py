@@ -308,7 +308,7 @@ def get_todos(domain=None, status=None, project_id=None, tag_id=None, group_by=N
     return _request("GET", "/api/todos", params=params)
 
 
-def create_todo(title, domain, project_id=None, due_at=None, tag_ids=None, comment=None):
+def create_todo(title, domain, project_id=None, due_at=None, tag_ids=None, comment=None, status=None):
     """
     创建待办。
     - project_id: 关联已有项目
@@ -326,14 +326,17 @@ def create_todo(title, domain, project_id=None, due_at=None, tag_ids=None, comme
         data["tag_ids"] = tag_ids
     if comment is not None:
         data["comment"] = comment
+    if status is not None:
+        data["status"] = status
     return _request("POST", "/api/todos", data)
 
 
-def update_todo(todo_id, comment, **kwargs):
-    """修改待办（comment 必填）"""
+def update_todo(todo_id, comment=None, **kwargs):
+    """修改待办；省略 comment 保留原备注，空字符串清空备注。"""
     if 'due_at' in kwargs and kwargs['due_at']:
         kwargs['due_at'] = _ensure_tz(kwargs['due_at'])
-    kwargs["comment"] = comment
+    if comment is not None:
+        kwargs["comment"] = comment
     return _request("PUT", f"/api/todos/{todo_id}", kwargs)
 
 

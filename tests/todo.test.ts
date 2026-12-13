@@ -23,7 +23,7 @@ describe('Todo API', () => {
   // ─── POST /api/todos ────────────────────────────────────────────────────────
 
   describe('POST /api/todos', () => {
-    it('creates a todo with required fields (201, status=pending, current_version=1)', async () => {
+    it('creates a todo with compatible default status and current_version=1', async () => {
       const res = await request(app)
         .post('/api/todos')
         .set(authHeader(token))
@@ -33,7 +33,7 @@ describe('Todo API', () => {
       expect(res.body.code).toBe(0);
       expect(res.body.data.title).toBe('My first todo');
       expect(res.body.data.domain).toBe('work');
-      expect(res.body.data.status).toBe('not_started');
+      expect(res.body.data.status).toBe('in_progress');
       expect(res.body.data.current_version).toBe(1);
       expect(res.body.data.user_id).toBe(userId);
       expect(res.body.data).toHaveProperty('id');
@@ -497,15 +497,17 @@ describe('Todo API', () => {
       expect(res.status).toBe(404);
     });
 
-    // C4: PUT /api/todos/:id 不传 comment → 400
-    it('C4: PUT without comment returns 400', async () => {
+    it('C4: PUT without comment preserves the current comment', async () => {
+      const before = await request(app)
+        .get(`/api/todos/${statusTodoId}`)
+        .set(authHeader(token));
       const res = await request(app)
         .put(`/api/todos/${statusTodoId}`)
         .set(authHeader(token))
         .send({ status: 'completed' });
 
-      expect(res.status).toBe(400);
-      expect(res.body.message).toBe('comment is required');
+      expect(res.status).toBe(200);
+      expect(res.body.data.comment).toBe(before.body.data.comment);
     });
 
     // C5: PUT /api/todos/:id 传 comment + 改 status → 200, v(n+1) comment = 新值
@@ -632,8 +634,7 @@ describe('Todo API', () => {
       expect(res.body.data[0].version_number).toBeGreaterThan(res.body.data[1].version_number);
     });
 
-    // C9: GET versions 响应不含 payload/change_summary，含 comment
-    it('C9: version list items have comment, not payload or change_summary', async () => {
+    it('C9: version list preserves snapshots and includes computed changes', async () => {
       const res = await request(app)
         .get(`/api/todos/${todoId}/versions`)
         .set(authHeader(token));
@@ -642,7 +643,8 @@ describe('Todo API', () => {
       const v = res.body.data[0];
       expect(v).toHaveProperty('comment');
       expect(v).not.toHaveProperty('payload');
-      expect(v).not.toHaveProperty('change_summary');
+      expect(v).toHaveProperty('change_summary');
+      expect(v).toHaveProperty('changes');
     });
   });
 

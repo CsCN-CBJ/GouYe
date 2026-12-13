@@ -15,7 +15,7 @@ def test_create_todo():
     assert resp.get("code") == 0
     d = resp["data"]
     assert d["title"] == "买牛奶"
-    assert d["status"] == "not_started"
+    assert d["status"] == "in_progress"
     assert d["current_version"] == 1
 
 
@@ -127,15 +127,19 @@ def test_todo_not_found():
 
 # ── v1.7.0 comment field ──
 
-def test_S1_update_todo_missing_comment_typeerror():
-    """S1: update_todo(id) without comment → TypeError"""
-    resp = api_client.create_todo("S1 test", "work")
+def test_S1_update_todo_missing_comment_preserves_value():
+    resp = api_client.create_todo("S1 test", "work", comment="保留备注")
     t_id = resp["data"]["id"]
-    try:
-        api_client.update_todo(t_id)  # missing required comment
-        assert False, "Expected TypeError"
-    except TypeError:
-        pass  # expected
+    updated = api_client.update_todo(t_id, status="completed")
+    assert updated.get("code") == 0
+    assert updated["data"]["comment"] == "保留备注"
+
+
+def test_create_todo_with_initial_status():
+    response = api_client.create_todo("初始状态", "work", status="not_started")
+    assert response.get("code") == 0
+    assert response["data"]["status"] == "not_started"
+    assert response["data"]["current_version"] == 1
 
 
 def test_S2_update_todo_with_comment():
