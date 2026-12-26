@@ -8,10 +8,11 @@ import android.graphics.drawable.Drawable;
 
 final class TabIcon extends Drawable {
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final boolean trend;
+    static final int CLOCK = 0, TREND = 1, CHECK = 2;
+    private final int kind;
     private final int size;
-    TabIcon(boolean trend,int size) {
-        this.trend=trend;
+    TabIcon(int kind,int size) {
+        this.kind=kind;
         this.size=size;
         pen.setStyle(Paint.Style.STROKE);
         pen.setStrokeWidth(1.8f);
@@ -24,7 +25,10 @@ final class TabIcon extends Drawable {
         canvas.save();
         canvas.translate(getBounds().left,getBounds().top);
         canvas.scale(size/20f,size/20f);
-        if (trend) {
+        if (kind == CHECK) {
+            canvas.drawRoundRect(2,3,18,18,3,3,pen);
+            canvas.drawLines(new float[]{6,1,6,5,14,1,14,5,6,11,9,14,9,14,14,9},pen);
+        } else if (kind == TREND) {
             canvas.drawLines(new float[]{2,2,2,18,2,18,18,18,5,13,10,7,10,7,13,10,13,10,18,4},pen);
         } else {
             canvas.drawCircle(10,10,8,pen);

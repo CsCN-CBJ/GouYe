@@ -234,8 +234,16 @@ public final class GouyeSync {
         }
     }
 
-    /** Asset reads require the account session, never the background upload credential. */
     public JSONArray readAssets() throws IOException {
+        return readRecords(false);
+    }
+
+    public JSONArray readCheckins() throws IOException {
+        return readRecords(true);
+    }
+
+    // Personal records always use the signed-in account, never the background upload token.
+    private JSONArray readRecords(boolean checkins) throws IOException {
         String base, token;
         synchronized (LOCK) {
             if (!isSignedIn()) throw new IOException("请登录 GouYe");
@@ -243,6 +251,11 @@ public final class GouyeSync {
             token = readToken();
         }
         try {
+            if (checkins) {
+                Object entries = exchange(base + "/api/checkins", "GET", null, null, token);
+                if (!(entries instanceof JSONArray)) throw new IOException("打卡记录格式有误");
+                return (JSONArray) entries;
+            }
             Object config = exchange(base + "/api/assets/config", "GET", null, null, token);
             Object history = exchange(base + "/api/assets/history?details=1&compare=1", "GET", null, null, token);
             if (!(config instanceof JSONObject) || !(history instanceof JSONArray))

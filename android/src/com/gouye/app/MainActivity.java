@@ -65,7 +65,7 @@ import java.util.function.Consumer;
 public final class MainActivity extends Activity {
     static final String EXTRA_OPEN_SETTINGS = "com.gouye.app.OPEN_SETTINGS";
 
-    private enum Page { TIME, ASSETS, SETTINGS, LOGS }
+    private enum Page { TIME, CHECKINS, ASSETS, SETTINGS, LOGS }
 
     private static final int PAPER = 0xfff6f8f3;
     private static final int WHITE = Color.WHITE;
@@ -98,7 +98,8 @@ public final class MainActivity extends Activity {
 
     private FrameLayout content;
     private LinearLayout navigation;
-    private Button timeTab, assetTab;
+    private Button timeTab, checkinTab, assetTab;
+    private CheckinPage checkins;
     private AssetPage assets;
     private TextView title;
     private Button topAction;
@@ -147,6 +148,7 @@ public final class MainActivity extends Activity {
         } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
             page = Page.SETTINGS;
         }
+        checkins = new CheckinPage(this, state, () -> showPage(false), this::openSyncAccount);
         assets = new AssetPage(this, state, () -> showPage(false), this::openSyncAccount);
         buildShell();
         if (state == null && android.os.Build.VERSION.SDK_INT >= 33
@@ -183,6 +185,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        checkins.save(state);
         assets.save(state);
         state.putString("page", page.name());
         state.putString("statisticsDate", statisticsDate == null ? null : statisticsDate.toString());
@@ -202,7 +205,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (page == Page.LOGS) navigate(Page.SETTINGS);
         else if (page == Page.ASSETS && assets.back()) return;
-        else if (page == Page.SETTINGS || page == Page.ASSETS) navigate(Page.TIME);
+        else if (page == Page.SETTINGS || page == Page.CHECKINS || page == Page.ASSETS) navigate(Page.TIME);
         else super.onBackPressed();
     }
 
@@ -222,7 +225,8 @@ public final class MainActivity extends Activity {
         addGap(heading, title, 2);
         toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         topAction = button("设置", () -> {
-            if (page == Page.ASSETS) assets.openAccounts();
+            if (page == Page.CHECKINS) showPage(false);
+            else if (page == Page.ASSETS) assets.openAccounts();
             else navigate(Page.SETTINGS);
         });
         toolbar.addView(topAction);
@@ -233,13 +237,15 @@ public final class MainActivity extends Activity {
         navigation.setBackgroundColor(WHITE);
         navigation.setPadding(dp(16),dp(6),dp(16),dp(7));
         timeTab = button("时间", () -> { if (page != Page.TIME) navigate(Page.TIME); });
+        checkinTab = button("打卡", () -> { if (page != Page.CHECKINS) navigate(Page.CHECKINS); });
         assetTab = button("资产", () -> {
             if (page == Page.ASSETS) assets.home();
             else navigate(Page.ASSETS);
         });
-        timeTab.setCompoundDrawablesWithIntrinsicBounds(new TabIcon(false,dp(19)),null,null,null);
-        assetTab.setCompoundDrawablesWithIntrinsicBounds(new TabIcon(true,dp(19)),null,null,null);
-        for (Button tab : new Button[]{timeTab,assetTab}) {
+        timeTab.setCompoundDrawablesWithIntrinsicBounds(new TabIcon(TabIcon.CLOCK,dp(19)),null,null,null);
+        checkinTab.setCompoundDrawablesWithIntrinsicBounds(new TabIcon(TabIcon.CHECK,dp(19)),null,null,null);
+        assetTab.setCompoundDrawablesWithIntrinsicBounds(new TabIcon(TabIcon.TREND,dp(19)),null,null,null);
+        for (Button tab : new Button[]{timeTab,checkinTab,assetTab}) {
             tab.setCompoundDrawablePadding(dp(6));
             tab.setSingleLine();
             tab.setAutoSizeTextTypeUniformWithConfiguration(11,18,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
@@ -253,6 +259,7 @@ public final class MainActivity extends Activity {
 
     private void navigate(Page target) {
         if (page == Page.ASSETS && target != page) assets.clear();
+        if (page == Page.CHECKINS && target != page) checkins.clear();
         page = target;
         showPage(false);
     }
@@ -262,17 +269,27 @@ public final class MainActivity extends Activity {
         content.removeAllViews();
         shownDay = null;
         boolean isAssets = page == Page.ASSETS;
-        navigation.setVisibility(isAssets || page == Page.TIME ? View.VISIBLE : View.GONE);
-        selectStyle(timeTab, !isAssets);
+        navigation.setVisibility(isAssets || page == Page.CHECKINS || page == Page.TIME ? View.VISIBLE : View.GONE);
+        selectStyle(timeTab, page == Page.TIME);
+        selectStyle(checkinTab, page == Page.CHECKINS);
         selectStyle(assetTab, isAssets);
-        for (Button tab : new Button[]{timeTab,assetTab}) {
-            int inset = Math.max(dp(6), (getResources().getDisplayMetrics().widthPixels - dp(32))/4 - dp(37));
+        for (Button tab : new Button[]{timeTab,checkinTab,assetTab}) {
+            int inset = Math.max(dp(6), (getResources().getDisplayMetrics().widthPixels - dp(32))/6 - dp(37));
             tab.setPadding(inset,0,inset,0);
         }
-        if (isAssets) {
+        if (isAssets || page == Page.CHECKINS) {
             if (importEvents && allowed) usageWorker.execute(() -> {
                 try { store.importRecentEvents(); } catch (RuntimeException ignored) { }
             });
+            if (page == Page.CHECKINS) {
+                title.setTextSize(24);
+                title.setText("打卡");
+                back.setVisibility(View.GONE);
+                topAction.setVisibility(View.VISIBLE);
+                topAction.setText("刷新");
+                checkins.show(content, gouyeSync, syncWorker, () -> !isDestroyed() && pendingRead == request);
+                return;
+            }
             assets.show(content, title, back, topAction, gouyeSync, syncWorker, () -> !isDestroyed() && pendingRead == request);
             return;
         }
@@ -783,7 +800,7 @@ public final class MainActivity extends Activity {
             syncMessage = message;
             MorningUploadJob.configure(this, "设置变更");
             updateSyncControls();
-            if (page == Page.ASSETS) {
+            if (page == Page.ASSETS || page == Page.CHECKINS) {
                 if (!gouyeSync.isSignedIn()) Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
                 showPage(false);
             }
