@@ -21,8 +21,22 @@ public final class CheckinBookTest {
         CheckinBook b=new CheckinBook(rows,ZoneId.of("Asia/Shanghai"));
         LocalDate day=LocalDate.of(2026,12,26);
         if (!b.sleep.summary(day,day).average().equals("8时19分") || b.types.size()!=4
-                || !b.entries.get(0).detail.contains("70lb × 10次") || !b.entries.get(0).summary.equals("下拉")
+                || !b.entries.get(0).detail.contains("70lb × 10次") || !b.entries.get(0).summary.equals("下拉  ·  1组")
                 || !b.sleep.nights.get(day).bed.note.equals("自动推断")) throw new AssertionError();
+        JSONObject f=new JSONObject().put("key","duration").put("unit","min").put("label","时长");
+        JSONObject schema=new JSONObject().put("fields",new JSONArray().put(f));
+        for (double n:new double[]{10.87,20,0.5,0}) {
+            CheckinBook.Entry item=new CheckinBook.Entry(day.atStartOfDay(),"跑步",new JSONObject().put("duration",n),schema,"");
+            if (!item.detail.equals("时长  "+(n==10.87?"10分52秒":n==20?"20分钟":n==0.5?"30秒":"0秒")))
+                throw new AssertionError(item.detail);
+        }
+        JSONObject simple=new JSONObject().put("name","平板支撑");
+        JSONObject reps=new JSONObject().put("reps",12);
+        JSONObject series=new JSONObject().put("name","俯卧撑").put("sets",new JSONArray().put(reps));
+        JSONObject gym=new JSONObject().put("exercises",new JSONArray().put(simple).put(series));
+        String text=new CheckinBook.Entry(day.atStartOfDay(),"健身",gym,null,"").detail;
+        if (!text.contains("12次") || text.contains("null") || text.contains("kg") || !text.contains("平板支撑"))
+            throw new AssertionError(text);
         System.out.println("CheckinBook passed");
     }
 }

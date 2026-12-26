@@ -10,12 +10,13 @@
 
 1.3.1 在返回前将图片暂存于私有缓存，上传成功后删除并短暂提示。首次打开主界面时申请通知权限。离线时等联网后上传。上传失败可在分享后 24 小时内点通知重试，沿用原分享时间及账号。下次分享时清理过期缓存。若通知关闭或缓存失效，请重新分享。当前没有截图备注、截图历史列表或机器人处理状态。
 
-## 打卡（1.4.0）
+## 打卡（1.4.1）
 
 使用普通登录凭证只读请求 `GET /api/checkins`。手机 HTTPS 入口仅转发这个精确路径的读取请求。进入打卡、返回前台或点刷新会读取全部打卡，在手机按北京时间筛选。切换日期不重新请求，离开页面释放数据，不写本地数据库。
 
 - 默认睡眠视图，支持含今天的近 7 天、近 30 天和自然月。以起床日为准，前一日中午起至当日中午前的睡觉记录归入当天。当天只有一条睡觉和一条较晚的起床记录时统计时长。平均入睡时间以当日零点为基准，前夜时间按负数计算。单条、重复或顺序异常的记录保留供查看，均不参与三项均值。详情保留原备注和自动推断标记。
-- 全部打卡按实际发生日期分组，可按类型筛选。健身和跑步与其他打卡同列，点开查看明细。
+- 打卡日历按北京时间展示自然月，从周一开始。左右滑动翻月，点月份跳转。日历不显示下班、睡觉、起床。每个日期按类型显示彩点，同类型多条合并为一个点，点日期查看当前筛选下的记录。
+- 月历下方显示各类型当月次数和全历史最近一次的时间，按最近发生顺序排列。点时间查看详情，点类型切换日历标记，筛选偏好按账号保存在本机。筛选不影响各类型的统计。
 
 ## 资产（1.3.0）
 
@@ -70,7 +71,8 @@ GOUYE_ANDROID_SIGNING_DIR=/path/to/private/signing python3 android/build.py
 
 ```bash
 out=$(mktemp -d)
-javac --release 8 -cp "$JSON_JAR" -d "$out" android/src/com/gouye/app/{CheckinBook,SleepLog}.java android/tests/{CheckinBookTest,SleepLogTest}.java
+javac --release 8 -cp "$JSON_JAR" -d "$out" android/src/com/gouye/app/{CheckinBook,SleepLog,CheckinCalendar}.java android/tests/{CheckinBookTest,SleepLogTest,CheckinCalendarTest}.java
 java -cp "$out:$JSON_JAR" com.gouye.app.SleepLogTest
 java -cp "$out:$JSON_JAR" com.gouye.app.CheckinBookTest
+java -cp "$out:$JSON_JAR" com.gouye.app.CheckinCalendarTest
 ```
