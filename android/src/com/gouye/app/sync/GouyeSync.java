@@ -234,8 +234,33 @@ public final class GouyeSync {
         }
     }
 
-    public void uploadScreenshot(byte[] image, long sharedAt) throws IOException {
+    /** Asset reads require the account session, never the background upload credential. */
+    public JSONArray readAssets() throws IOException {
+        String base, token;
         synchronized (LOCK) {
+            if (!isSignedIn()) throw new IOException("请登录 GouYe");
+            base = server();
+            token = readToken();
+        }
+        try {
+            Object config = exchange(base + "/api/assets/config", "GET", null, null, token);
+            Object history = exchange(base + "/api/assets/history?details=1&compare=1", "GET", null, null, token);
+            if (!(config instanceof JSONObject) || !(history instanceof JSONArray))
+                throw new IOException("资产记录格式有误");
+            return new JSONArray().put(config).put(history);
+        } catch (RemoteError error) {
+            if (error.status == 401) {
+                synchronized (LOCK) {
+                    if (isSignedIn() && base.equals(server()) && token.equals(readToken())) clearSession();
+                }
+            }
+            throw error;
+        }
+    }
+
+    public void uploadScreenshot(byte[] image, long sharedAt, String scope) throws IOException {
+        synchronized (LOCK) {
+            if (!logScope().equals(scope)) throw new IOException("请切回分享时的账号");
             if (!isSignedIn()) throw new IOException("请先登录 GouYe");
             try {
                 JSONObject receipt = request(server() + "/api/screen-records/" + sharedAt, "POST", image,
@@ -473,6 +498,13 @@ public final class GouyeSync {
 
     private static JSONObject request(String url, String method, byte[] body, String contentType, String token)
             throws IOException {
+        Object data = exchange(url, method, body, contentType, token);
+        if (!(data instanceof JSONObject)) throw new IOException("GouYe 返回格式有误");
+        return (JSONObject) data;
+    }
+
+    private static Object exchange(String url, String method, byte[] body, String contentType, String token)
+            throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
         try {
             connection.setConnectTimeout(12_000);
@@ -482,11 +514,13 @@ public final class GouyeSync {
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
-            connection.setRequestProperty("Content-Type", contentType);
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(body.length);
-            try (OutputStream output = connection.getOutputStream()) {
-                output.write(body);
+            if (body != null) {
+                connection.setRequestProperty("Content-Type", contentType);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(body.length);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(body);
+                }
             }
             int status = connection.getResponseCode();
             if (status == 401) {
@@ -501,12 +535,12 @@ public final class GouyeSync {
                 byte[] chunk = new byte[4096];
                 int count;
                 while ((count = input.read(chunk)) != -1) {
-                    if (text.size() + count > 65536) throw new IOException("GouYe 返回内容过大");
+                    if (text.size() + count > (body == null ? 8 * 1024 * 1024 : 65536)) throw new IOException("GouYe 返回内容过大");
                     text.write(chunk, 0, count);
                 }
                 JSONObject result = new JSONObject(new String(text.toByteArray(), StandardCharsets.UTF_8));
                 if (result.getInt("code") != 0) throw new IOException("GouYe 未确认本次请求");
-                return result.getJSONObject("data");
+                return result.get("data");
             } catch (JSONException invalid) {
                 throw new IOException("GouYe 返回格式有误", invalid);
             }
