@@ -17,6 +17,8 @@ it('only accepts sanitized logs from the paired device, deduplicates retries and
     const result = await request(app).post('/api/app-usage/sync-device').set(authHeader(token)).send({ device });
     expect(result.status).toBe(200);
     const upload = result.body.data.token;
+    await request(app).get('/api/assets/history').set(authHeader(upload)).expect(401);
+    await request(app).post('/api/assets/confirm').set(authHeader(upload)).send({}).expect(401);
     const entry = { id: randomUUID(), version: '1.2.6', kind: 'sync', at: Date.now(), detail: '晨间同步开始' };
     const send = (entries: unknown[], grant = upload, id = device) =>
       request(app).post('/api/app-usage/devices/' + id + '/logs').set(authHeader(grant)).send({ entries });

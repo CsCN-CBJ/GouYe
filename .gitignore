@@ -42,3 +42,6 @@ verify-*.png
 # OMC 临时状态
 .omc/state/
 .omc/project-memory.json
+
+# Private asset review drafts
+/.state/assets/

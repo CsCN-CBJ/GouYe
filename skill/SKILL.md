@@ -4,7 +4,7 @@ description: >
   「狗爷 All-in-One」个人生活管理应用 Skill。当用户需要：(1) 记账、记录开销、收支统计，
   (2) 管理 TODO、待办、任务，(3) 打卡、运动记录，(4) 分类标签管理，
   (5) 周报生成，或用户提到花钱、收入、待办、打卡、跑步等与个人生活管理相关的请求时使用。
-  收到任何图片时自动触发记账流程。
+  区分资产核对、账单、打卡和普通附件。
 version: "0.2.0"
 tags: ["personal-management", "api-client", "productivity"]
 ---
@@ -19,6 +19,7 @@ tags: ["personal-management", "api-client", "productivity"]
 
 | 模块 | 何时读取 | reference |
 |------|---------|-----------|
+| 资产核对 | 账户余额、证券持仓、基金及定投截图，先预览再确认 | [assets.md](references/assets.md) |
 | 记账 | 用户提到花钱、收入、记账、账单截图 | [transaction.md](references/transaction.md) |
 | TODO | 用户提到待办、任务、记得、完成 | [todo.md](references/todo.md) |
 | 打卡 | 用户提到运动、跑步、打卡、健身 | [checkin.md](references/checkin.md) |
@@ -40,7 +41,7 @@ tags: ["personal-management", "api-client", "productivity"]
 
 ### 记账偏好
 
-- **图片记账**：收到任何图片时自动触发记账，**直接识别并执行记录**，无需事先与用户确认；记录完成后告知用户写入了哪些字段。若图片中关键字段（金额/分类/时间）缺失或明显不合理，再询问用户。
+- **图片记账**：资产核对按 assets.md 逐张确认，不能自动记成消费。仅对明确的普通消费账单按原流程直接记录，记录完成后告知用户写入了哪些字段。若图片中关键字段（金额/分类/时间）缺失或明显不合理，再询问用户。
 - **打车截图记账**：
   - 描述（description）只保留**上班**，如"上班"
   - 必须关联 `通勤`、`打车` 标签（tag_name="通勤,打车"）

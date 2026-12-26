@@ -27,6 +27,8 @@ model User {
   projects         Project[]
   appUsageDays     AppUsageDay[]
   appRunLogs       AppRunLog[]
+  assetAccounts    AssetAccount[]
+  assetCategories  AssetCategory[]
 
   @@map("users")
 }
@@ -251,4 +253,78 @@ model AppUsageSession {
 
   @@index([dayId, startedAt])
   @@map("app_usage_sessions")
+}
+
+model AssetAccount {
+  id          Int             @id @default(autoincrement())
+  userId      Int             @map("user_id")
+  name        String
+  institution String?
+  platform    String?
+  type        String
+  currency    String          @default("CNY")
+  start       String
+  end         String?
+  user        User            @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  snapshots   AssetSnapshot[]
+
+  @@unique([userId, name])
+  @@map("asset_accounts")
+}
+
+model AssetCategory {
+  id          Int               @id @default(autoincrement())
+  userId      Int               @map("user_id")
+  name        String
+  color       String
+  sort        Int
+  active      Boolean           @default(true)
+  user        User              @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  allocations AssetAllocation[]
+
+  @@unique([userId, name])
+  @@map("asset_categories")
+}
+
+model AssetSnapshot {
+  id              Int               @id @default(autoincrement())
+  accountId       Int               @map("account_id")
+  date            String
+  asOf            DateTime?         @map("as_of")
+  total           Decimal?
+  liability       Decimal?
+  holdingProfit   Decimal?          @map("holding_profit")
+  totalProfit     Decimal?          @map("total_profit")
+  note            String?
+  positionsComplete Boolean         @default(false) @map("positions_complete")
+  tradesFrom      String?           @map("trades_from")
+  tradesTo        String?           @map("trades_to")
+  tradeCount      Int?              @map("trade_count")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+  account         AssetAccount      @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  allocations     AssetAllocation[]
+
+  @@unique([accountId, date])
+  @@map("asset_snapshots")
+}
+
+model AssetAllocation {
+  id             Int           @id @default(autoincrement())
+  itemKey        String        @map("item_key")
+  productName    String?       @map("product_name")
+  productCode    String?       @map("product_code")
+  quantity       Decimal?
+  closedOn       String?       @map("closed_on")
+  realizedProfit Decimal?      @map("realized_profit")
+  eventKey       String?       @map("event_key")
+  snapshotId     Int           @map("snapshot_id")
+  categoryId     Int           @map("category_id")
+  amount         Decimal
+  holdingProfit  Decimal?      @map("holding_profit")
+  totalProfit    Decimal?      @map("total_profit")
+  snapshot       AssetSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  category       AssetCategory @relation(fields: [categoryId], references: [id])
+
+  @@unique([snapshotId, itemKey])
+  @@map("asset_allocations")
 }

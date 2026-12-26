@@ -15,6 +15,7 @@ import { checkinRouter } from './routes/checkin.js';
 import { checkinTemplateRouter } from './routes/checkin-template.js';
 import { appUsageRouter } from './routes/app-usage.js';
 import { morningRouter } from './routes/morning.js';
+import { assetRouter } from './routes/assets.js';
 import { screenRecordRouter } from './routes/screen-record.js';
 
 const app = express();
@@ -38,6 +39,7 @@ app.use(express.json());
 
 // API routes
 app.use('/api/users', userRouter);
+app.use('/api/assets', authMiddleware, assetRouter);
 app.use('/api/tags', authMiddleware, tagRouter);
 app.use('/api/categories', authMiddleware, categoryRouter);
 app.use('/api/projects', authMiddleware, projectRouter);
