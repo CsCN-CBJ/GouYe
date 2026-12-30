@@ -11,6 +11,8 @@ export async function teardown() {
 async function truncateAll() {
   // Order matters due to FK constraints — delete children first
   await prisma.$executeRawUnsafe('PRAGMA foreign_keys = OFF');
+  await prisma.$executeRawUnsafe('DELETE FROM reminder_feedback');
+  await prisma.$executeRawUnsafe('DELETE FROM reminders');
   await prisma.$executeRawUnsafe('DELETE FROM asset_allocations');
   await prisma.$executeRawUnsafe('DELETE FROM asset_snapshots');
   await prisma.$executeRawUnsafe('DELETE FROM asset_categories');

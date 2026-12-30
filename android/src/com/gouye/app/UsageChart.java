@@ -32,9 +32,12 @@ final class UsageChart extends View {
     }
 
     void show(UsageStatistics statistics, IntConsumer onSelection) {
+        if (data == null || data.period != statistics.period || !data.startDate.equals(statistics.startDate)) {
+            selected = -1;
+        }
         data = statistics;
         this.onSelection = onSelection;
-        selected = -1;
+        if (selected >= 0) onSelection.accept(selected);
         setClickable(true);
         invalidate();
     }

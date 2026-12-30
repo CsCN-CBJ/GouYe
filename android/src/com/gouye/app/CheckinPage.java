@@ -14,11 +14,13 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.gouye.app.sync.GouyeSync;
 import com.gouye.app.usage.UsageStore;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.time.YearMonth;
@@ -38,21 +40,23 @@ final class CheckinPage {
     private final Runnable reload, login;
     private FrameLayout root;
     private CheckinBook book;
-    private boolean all;
+    private boolean all, expanded;
     private int period=7;
     private YearMonth month;
     private static final DateTimeFormatter LONG_TIME=DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm");
     private YearMonth calendarMonth;
     private String prefKey;
-    private Set<String> hidden=new HashSet<>();
     private LinearLayout body;
 
     CheckinPage(Activity host, Bundle state, Runnable reload, Runnable login) {
         this.host=host;
         this.reload=reload;
         this.login=login;
-        if (state!=null) {
-            all=state.getBoolean("allChecks");
+        if (state==null) {
+            all=host.getPreferences(Activity.MODE_PRIVATE).getBoolean("allChecks",true);
+            period=host.getPreferences(Activity.MODE_PRIVATE).getInt("checkPeriod",7);
+        } else {
+            all=state.getBoolean("allChecks",true);
             period=state.getInt("checkPeriod",7);
             if (state.containsKey("checkMonth")) month=YearMonth.parse(state.getString("checkMonth"));
             if (state.containsKey("calendarMonth")) calendarMonth=YearMonth.parse(state.getString("calendarMonth"));
@@ -66,14 +70,21 @@ final class CheckinPage {
         if (calendarMonth!=null) state.putString("calendarMonth",calendarMonth.toString());
     }
 
-    void clear() { book=null; body=null; root=null; hidden.clear(); }
+    void openCalendar() {
+        all=true;
+        expanded=true;
+        host.getPreferences(Activity.MODE_PRIVATE).edit().putBoolean("allChecks",true).apply();
+        if (book!=null) render();
+    }
+
+    void clear() { book=null; body=null; root=null; reminderBox=null; }
 
     void show(FrameLayout root,GouyeSync sync,ExecutorService worker,BooleanSupplier current) {
         this.root=root;
-        book=null;
-        if (!sync.isSignedIn()) { message("登录后查看打卡","登录 GouYe",login); return; }
+        if (!sync.isSignedIn()) { book=null; message("登录后查看打卡","登录 GouYe",login); return; }
         String scope=sync.logScope();
-        message("正在读取打卡记录…",null,null);
+        if (!("calendar_hidden_"+scope).equals(prefKey)) book=null;
+        if (book==null) message("正在读取打卡记录…",null,null);
         worker.execute(() -> {
             try {
                 CheckinBook result=new CheckinBook(sync.readCheckins(),UsageStore.REPORT_ZONE);
@@ -82,21 +93,30 @@ final class CheckinPage {
                     if (!sync.isSignedIn() || !scope.equals(sync.logScope())) { reload.run(); return; }
                     book=result;
                     prefKey="calendar_hidden_"+scope;
-                    hidden=new HashSet<>(host.getPreferences(Activity.MODE_PRIVATE).getStringSet(prefKey,new HashSet<>()));
-                    hidden.retainAll(book.types);
                     render();
                 });
             } catch (Exception failure) {
                 host.runOnUiThread(() -> {
                     if (!current.getAsBoolean()) return;
-                    if (sync.isSignedIn()) message("无法读取打卡记录","重试",reload);
-                    else message("请重新登录","登录 GouYe",login);
+                    if (!sync.isSignedIn() || !scope.equals(sync.logScope())) { reload.run(); return; }
+                    if (book!=null) Toast.makeText(host,"刷新失败，已保留原打卡记录",Toast.LENGTH_SHORT).show();
+                    else message("无法读取打卡记录","重试",reload);
+                });
+            } finally {
+                ReminderService.sync(host.getApplicationContext());
+                host.runOnUiThread(()->{
+                    if (!current.getAsBoolean()) return;
+                    if (!sync.isSignedIn() || !scope.equals(sync.logScope())) { reload.run(); return; }
+                    if (reminderBox!=null) fillReminders();
                 });
             }
         });
     }
 
+    private LinearLayout reminderBox;
     private void begin() {
+        reminderBox=null;
+        if (body!=null) { body.removeAllViews(); return; }
         root.removeAllViews();
         ScrollView scroll=new ScrollView(host);
         body=column();
@@ -107,9 +127,22 @@ final class CheckinPage {
 
     private void message(String title,String label,Runnable task) {
         begin();
+        if (all && !ReminderService.items(host).isEmpty()) {
+            reminderBox=card();
+            fillReminders();
+        }
         LinearLayout box=card();
         box.addView(text(title,16,INK,true));
         if (task!=null) box.addView(button(label,task));
+    }
+
+    private void selectView(boolean calendar,int days) {
+        if (calendar==all && period==days) return;
+        all=calendar;
+        period=days;
+        host.getPreferences(Activity.MODE_PRIVATE).edit()
+                .putBoolean("allChecks",all).putInt("checkPeriod",period).apply();
+        render();
     }
 
     private void render() {
@@ -118,16 +151,21 @@ final class CheckinPage {
         tabs.setBackground(fill(Color.WHITE,15));
         tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
         body.addView(tabs);
-        choice(tabs,"睡眠",!all,()->{ all=false; render(); });
-        choice(tabs,"打卡日历",all,()->{ all=true; render(); });
+        choice(tabs,"打卡日历",all,()->selectView(true,period));
+        choice(tabs,"睡眠",!all,()->selectView(false,period));
         LocalDate today=LocalDate.now(UsageStore.REPORT_ZONE);
-        if (all) { calendar(today); return; }
+        if (all) {
+            reminderBox=card();
+            fillReminders();
+            calendar(today);
+            return;
+        }
         YearMonth now=YearMonth.from(today);
         if (month==null || month.isAfter(now)) month=now;
         LinearLayout ranges=row();
         body.addView(ranges);
         for (int days:new int[]{7,30,0}) {
-            choice(ranges,days==0?"按月":"近"+days+"天",period==days,()->{ period=days; render(); });
+            choice(ranges,days==0?"按月":"近"+days+"天",period==days,()->selectView(false,days));
         }
         LocalDate end=today;
         if (period==0) {
@@ -142,6 +180,37 @@ final class CheckinPage {
         }
         LocalDate start=period==0 ? month.atDay(1) : end.minusDays(period-1);
         sleep(start,end);
+    }
+
+    private void fillReminders() {
+        List<ReminderPlan> plans=ReminderService.items(host);
+        reminderBox.removeAllViews();
+        reminderBox.setVisibility(plans.isEmpty()?View.GONE:View.VISIBLE);
+        if (plans.isEmpty()) return;
+        int count=0;
+        for (ReminderPlan r:plans) if (r.eligible) count++;
+        LinearLayout heading=row();
+        heading.addView(text("生活提醒",15,INK,true),weight());
+        heading.addView(text(expanded?"收起  ⌃":count==0?"查看全部  ⌄":count+" 项临近或到期  ⌄",13,MUTED,false));
+        heading.setOnClickListener(v->{ expanded=!expanded; fillReminders(); });
+        heading.setMinimumHeight(dp(32));
+        reminderBox.addView(heading);
+        for (ReminderPlan r:plans) {
+            if (!expanded && !r.eligible) continue;
+            int color=new int[]{GREEN,0xff966606,0xffb94a12,0xffae363a}[r.urgency];
+            LinearLayout line=row();
+            line.setMinimumHeight(dp(33));
+            line.addView(text("●  "+r.title,14,color,true),weight());
+            line.addView(text(r.status,13,color,false));
+            reminderBox.addView(line);
+        }
+        android.app.NotificationManager manager=host.getSystemService(android.app.NotificationManager.class);
+        android.app.NotificationChannel channel=manager.getNotificationChannel("life_reminders");
+        if (!manager.areNotificationsEnabled() || (channel!=null && channel.getImportance()==0)) {
+            reminderBox.addView(button("开启生活提醒通知",()->host.startActivity(
+                new android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,host.getPackageName()))));
+        }
     }
 
     private void pickMonth(YearMonth now) {
@@ -227,7 +296,14 @@ final class CheckinPage {
     private void calendar(LocalDate today) {
         YearMonth now=YearMonth.from(today);
         if (calendarMonth==null || calendarMonth.isAfter(now)) calendarMonth=now;
+        Set<String> hidden=host.getPreferences(Activity.MODE_PRIVATE).getStringSet(prefKey,Collections.emptySet());
         CheckinCalendar data=new CheckinCalendar(book,calendarMonth,LocalDateTime.now(UsageStore.REPORT_ZONE),hidden);
+        // Filtering changes only dots and row states. Keep the scroll view and row heights intact.
+        List<Runnable> updates=new ArrayList<>();
+        Runnable apply=()->{
+            host.getPreferences(Activity.MODE_PRIVATE).edit().putStringSet(prefKey,new HashSet<>(data.hidden)).apply();
+            for (Runnable update:updates) update.run();
+        };
         LinearLayout header=row();
         body.addView(header);
         header.addView(button("‹",()->changeMonth(-1)),new LinearLayout.LayoutParams(dp(40),-2));
@@ -257,13 +333,20 @@ final class CheckinPage {
             for (int i=0;i<7;i++) {
                 int day=w*7+i-data.offset+1;
                 View cell=day<1 || day>calendarMonth.lengthOfMonth() ? new View(host)
-                        : dayCell(calendarMonth.atDay(day),today,data);
+                        : dayCell(calendarMonth.atDay(day),today,data,updates);
                 week.addView(cell,new LinearLayout.LayoutParams(0,dp(49),1));
             }
         }
-        if (!data.types.isEmpty() && hidden.containsAll(data.types.keySet()))
-            body.addView(button("已隐藏所有类型 · 显示全部",this::showAllTypes));
         LinearLayout stats=card();
+        if (!data.types.isEmpty()) {
+            LinearLayout options=row();
+            stats.addView(options);
+            TextView count=text("",13,MUTED,false);
+            options.addView(count,weight());
+            options.addView(button("全选",()->{ data.setAll(true); apply.run(); }),new LinearLayout.LayoutParams(dp(56),-2));
+            options.addView(button("全不选",()->{ data.setAll(false); apply.run(); }),new LinearLayout.LayoutParams(dp(64),-2));
+            updates.add(()->count.setText("已选 "+(data.types.size()-data.hidden.size())+" / "+data.types.size()));
+        }
         LinearLayout columns=row();
         stats.addView(columns);
         columns.addView(text("打卡类型",13,MUTED,false),weight());
@@ -276,8 +359,7 @@ final class CheckinPage {
             LinearLayout line=row();
             line.setMinimumHeight(dp(55));
             stats.addView(line);
-            boolean active=!hidden.contains(type.name);
-            TextView name=text((active?"●  ":"○  ")+type.name,14,active?color(type.name):MUTED,true);
+            TextView name=text("",14,MUTED,true);
             name.setMaxLines(2);
             name.setEllipsize(TextUtils.TruncateAt.END);
             line.addView(name,weight());
@@ -288,28 +370,19 @@ final class CheckinPage {
             last.addView(text(type.elapsed(today),12,MUTED,false));
             line.addView(last,new LinearLayout.LayoutParams(dp(122),-2));
             line.setFocusable(true);
-            line.setSelected(active);
-            line.setOnClickListener(v->{
-                if (!hidden.remove(type.name)) hidden.add(type.name);
-                host.getPreferences(Activity.MODE_PRIVATE).edit().putStringSet(prefKey,new HashSet<>(hidden)).apply();
-                render();
+            updates.add(()->{
+                boolean active=!data.hidden.contains(type.name);
+                line.setSelected(active);
+                name.setText((active?"●  ":"○  ")+type.name);
+                name.setTextColor(active?color(type.name):MUTED);
             });
+            line.setOnClickListener(v->{ data.toggle(type.name); apply.run(); });
             last.setFocusable(true);
             last.setContentDescription("查看"+type.name+"最近一次记录，"+FULL.format(type.last)+" "+SleepLog.CLOCK.format(type.last));
             last.setOnClickListener(v->showEntry(type.latest));
         }
-        if (!data.types.isEmpty()) {
-            LinearLayout options=row();
-            stats.addView(options);
-            options.addView(text("点类型切换显示，点时间看详情",12,MUTED,false),weight());
-            if (!hidden.isEmpty()) options.addView(button("全选",this::showAllTypes));
-        }
-    }
-
-    private void showAllTypes() {
-        hidden.clear();
-        host.getPreferences(Activity.MODE_PRIVATE).edit().remove(prefKey).apply();
-        render();
+        if (!data.types.isEmpty()) stats.addView(text("点类型切换显示，点时间看详情",12,MUTED,false));
+        for (Runnable update:updates) update.run();
     }
 
     private TextView centered(String label,int size,int color) {
@@ -318,7 +391,7 @@ final class CheckinPage {
         return t;
     }
 
-    private View dayCell(LocalDate date,LocalDate today,CheckinCalendar data) {
+    private View dayCell(LocalDate date,LocalDate today,CheckinCalendar data,List<Runnable> updates) {
         LinearLayout cell=column();
         cell.setGravity(Gravity.CENTER);
         boolean current=date.equals(today);
@@ -329,7 +402,19 @@ final class CheckinPage {
         LinearLayout marks=row();
         marks.setGravity(Gravity.CENTER);
         cell.addView(marks,new LinearLayout.LayoutParams(-1,dp(14)));
-        Set<String> names=data.marks(date);
+        updates.add(()->{
+            List<String> names=data.marks(date);
+            drawMarks(marks,names);
+            cell.setContentDescription(FULL.format(date)+" "+String.join("、",names));
+            cell.setFocusable(!names.isEmpty());
+            cell.setClickable(!names.isEmpty());
+        });
+        cell.setOnClickListener(v->showDay(date,data.entries(date)));
+        return cell;
+    }
+
+    private void drawMarks(LinearLayout marks,List<String> names) {
+        marks.removeAllViews();
         for (String name:names) {
             if (marks.getChildCount()==3 && names.size()>4) {
                 marks.addView(centered("+",11,MUTED));
@@ -341,15 +426,10 @@ final class CheckinPage {
             p.setMargins(dp(1),0,dp(1),0);
             marks.addView(dot,p);
         }
-        cell.setContentDescription(FULL.format(date)+" "+String.join("、",names));
-        if (!names.isEmpty()) {
-            cell.setFocusable(true);
-            cell.setOnClickListener(v->showDay(date,data.entries(date)));
-        }
-        return cell;
     }
 
     private void showDay(LocalDate date,List<CheckinBook.Entry> entries) {
+        if (entries.isEmpty()) return;
         if (entries.size()==1) { showEntry(entries.get(0)); return; }
         String[] labels=new String[entries.size()];
         for (int i=0;i<labels.length;i++) {

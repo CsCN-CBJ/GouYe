@@ -19,6 +19,7 @@ tags: ["personal-management", "api-client", "productivity"]
 
 | 模块 | 何时读取 | reference |
 |------|---------|-----------|
+| 生活提醒 | 周期、库存、到货、手机完成反馈 | [reminders.md](references/reminders.md) |
 | 资产核对 | 账户余额、证券持仓、基金及定投截图，先预览再确认 | [assets.md](references/assets.md) |
 | 记账 | 用户提到花钱、收入、记账、账单截图 | [transaction.md](references/transaction.md) |
 | TODO | 用户提到待办、任务、记得、完成 | [todo.md](references/todo.md) |

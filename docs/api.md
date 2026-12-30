@@ -932,3 +932,7 @@
 ### DELETE /api/checkins/:checkinId
 
 删除打卡
+
+## 生活提醒
+
+手机通过普通登录凭证查询 `GET /api/reminders` 和提交 `POST /api/reminders/feedback`。管理、库存核对及确认反馈仅允许本机认证调用，见[机器人使用说明](../skill/references/reminders.md)。没有新增机器人计时任务。

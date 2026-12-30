@@ -155,6 +155,9 @@ router.delete('/:templateId', async (req: Request, res: Response) => {
     return res.status(r.statusCode).json(r.body);
   }
 
+  if (await prisma.reminder.count({ where: { templateId: id } })) {
+    return res.status(409).json(errorResponse('请先解除模板关联的提醒').body);
+  }
   await prisma.checkinTemplate.delete({ where: { id } });
   const r = successResponse(null);
   res.status(r.statusCode).json(r.body);

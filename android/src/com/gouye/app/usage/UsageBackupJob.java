@@ -46,6 +46,7 @@ public final class UsageBackupJob extends JobService {
             } catch (RuntimeException error) {
                 RunLog.add(this, "error", "后台采集任务未完成");
             } finally {
+                com.gouye.app.ReminderService.sync(this);
                 new android.os.Handler(getMainLooper()).post(() -> {
                     if (active == params) {
                         active = null;

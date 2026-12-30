@@ -14,6 +14,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import com.gouye.app.sync.GouyeSync;
 import com.gouye.app.usage.UsageStore;
 import java.math.BigDecimal;
@@ -51,7 +52,10 @@ final class AssetPage {
         this.host=host;
         this.reload=reload;
         this.login=login;
-        if (saved!=null) {
+        if (saved==null) {
+            range=host.getPreferences(Activity.MODE_PRIVATE).getInt("assetRange",1);
+            lifetime=host.getPreferences(Activity.MODE_PRIVATE).getBoolean("assetLifetime",false);
+        } else {
             range=saved.getInt("assetRange",1);
             lifetime=saved.getBoolean("assetLifetime");
             currency=saved.getString("assetCurrency");
@@ -66,7 +70,10 @@ final class AssetPage {
         if (selected!=null) out.putString("assetDate",selected.toString());
     }
     private void resetDetail() { account=null; accounts=false; category=null; accountName=null; }
-    void clear() { book=null; days=null; header=null; table=null; body=null; resetDetail(); }
+    void clear(boolean keepLocation) {
+        book=null; days=null; header=null; table=null; body=null;
+        if (!keepLocation) resetDetail();
+    }
     void home() { resetDetail(); if (book!=null) render(); else reload.run(); }
     void openAccounts() { if (book!=null && !days.isEmpty()) { accounts=true; render(); } }
     boolean back() {
@@ -88,19 +95,24 @@ final class AssetPage {
         this.title=title;
         this.back=back;
         this.action=action;
-        clear();
-        title.setTextSize(24);
-        title.setText("资产");
-        back.setVisibility(View.GONE);
-        action.setVisibility(View.GONE);
-        if (!sync.isSignedIn()) {
-            message("登录后查看资产","使用 GouYe 账号查看已确认的资产记录。","登录 GouYe",login);
-            return;
-        }
         String scope=sync.logScope();
-        if (owner!=null && !owner.equals(scope)) { currency=null; selected=null; }
+        if (!sync.isSignedIn() || (owner!=null && !scope.equals(owner))) {
+            clear(false);
+            currency=null;
+            selected=null;
+        }
         owner=scope;
-        message("正在读取资产记录…",null,null,null);
+        if (book==null) {
+            title.setTextSize(24);
+            title.setText(AppNavigation.Page.ASSETS.label);
+            back.setVisibility(View.GONE);
+            action.setVisibility(View.GONE);
+            if (!sync.isSignedIn()) {
+                message("登录后查看资产","使用 GouYe 账号查看已确认的资产记录。","登录 GouYe",login);
+                return;
+            }
+            message("正在读取资产记录…",null,null,null);
+        }
         worker.execute(() -> {
             try {
                 AssetBook result=new AssetBook(sync.readAssets());
@@ -112,7 +124,8 @@ final class AssetPage {
             } catch (Exception failure) {
                 host.runOnUiThread(() -> {
                     if (!current.getAsBoolean()) return;
-                    if (!sync.isSignedIn()) message("请重新登录","GouYe 登录已过期。","登录 GouYe",login);
+                    if (!sync.isSignedIn() || !scope.equals(sync.logScope())) { reload.run(); return; }
+                    if (book!=null) Toast.makeText(host,"刷新失败，已保留原资产记录",Toast.LENGTH_SHORT).show();
                     else message("暂时无法读取资产","请检查网络连接后重试。","重试",reload);
                 });
             }
@@ -121,6 +134,10 @@ final class AssetPage {
 
     void bind(AssetBook result) {
         if (result.history.isEmpty()) {
+            clear(false);
+            title.setText(AppNavigation.Page.ASSETS.label);
+            back.setVisibility(View.GONE);
+            action.setVisibility(View.GONE);
             message("还没有资产记录","通过 QQ 确认首份资产快照后，在这里查看。","刷新",reload);
             return;
         }
@@ -138,6 +155,7 @@ final class AssetPage {
         if (task!=null) add(box,button(label,task),12);
     }
     private void begin() {
+        if (body!=null) { body.removeAllViews(); return; }
         container.removeAllViews();
         ScrollView scroll=new ScrollView(host);
         body=column();
@@ -149,6 +167,9 @@ final class AssetPage {
     private void render() {
         begin();
         days=book.range(currency,MONTHS[range],LocalDate.now(UsageStore.REPORT_ZONE));
+        // A refreshed snapshot may no longer contain the previously opened category or account.
+        if (account!=null && days.stream().noneMatch(d->d.accounts.containsKey(account))) resetDetail();
+        if (account==null && category!=null && days.stream().noneMatch(d->d.date.equals(selected) && d.groups.containsKey(category))) resetDetail();
         boolean detail=accounts || category!=null || account!=null;
         title.setText(account!=null ? accountName : category!=null ? category : accounts ? "账户明细" : "资产");
         title.setMaxLines(2);
@@ -161,7 +182,7 @@ final class AssetPage {
         if (days.isEmpty()) {
             LinearLayout empty=card();
             empty.addView(text("这段时间没有核对记录",16,INK,true));
-            add(empty,button("查看全部",()->{range=3; render();}),8);
+            add(empty,button("查看全部",()->changeRange(3)),8);
             if (book.history.size()>1) add(empty,button("切换币种",this::chooseCurrency),4);
             add(empty,button("刷新",reload),4);
             return;
@@ -194,7 +215,7 @@ final class AssetPage {
             footer.addView(button(currency+"  ⌄",this::chooseCurrency));
         }
         footer.addView(new View(host),weight(1));
-        if (account==null) footer.addView(button("刷新数据",()->{ selected=null; reload.run(); }));
+        if (account==null) footer.addView(button("刷新数据",reload));
         body.addView(footer);
     }
 
@@ -208,13 +229,21 @@ final class AssetPage {
         });
     }
 
+    private void changeRange(int index) {
+        if (range==index) return;
+        range=index;
+        selected=null;
+        host.getPreferences(Activity.MODE_PRIVATE).edit().putInt("assetRange",range).apply();
+        render();
+    }
+
     private void periods() {
         LinearLayout strip=row();
         strip.setBackground(shape(TINT,16));
         strip.setPadding(dp(3),dp(3),dp(3),dp(3));
         for (int i=0;i<RANGES.length;i++) {
             int k=i;
-            TextView b=button(RANGES[i],()->{ if (range!=k) { range=k; selected=null; render(); }});
+            TextView b=button(RANGES[i],()->changeRange(k));
             b.setSelected(i==range);
             b.setTextColor(i==range ? GREEN : MUTED);
             if (i==range) b.setBackground(shape(WHITE,13));
@@ -280,7 +309,13 @@ final class AssetPage {
         options.setPadding(dp(2),dp(2),dp(2),dp(2));
         for (String option : new String[]{"持仓","累计"}) {
             boolean mode="累计".equals(option);
-            TextView item=button(option,()->{ lifetime=mode; table.removeAllViews(); composition(day); });
+            TextView item=button(option,()->{
+                if (lifetime==mode) return;
+                lifetime=mode;
+                host.getPreferences(Activity.MODE_PRIVATE).edit().putBoolean("assetLifetime",mode).apply();
+                table.removeAllViews();
+                composition(day);
+            });
             item.setTextSize(13);
             item.setMinHeight(dp(34));
             item.setSelected(mode==lifetime);

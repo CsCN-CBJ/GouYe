@@ -6,8 +6,8 @@ import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +27,7 @@ final class CheckinCalendar {
 
     final Map<String,Type> types=new LinkedHashMap<>();
     private final Map<LocalDate,List<CheckinBook.Entry>> days=new LinkedHashMap<>();
+    final Set<String> hidden=new HashSet<>();
     final int offset, weeks;
 
     static boolean visible(String name) {
@@ -42,16 +43,31 @@ final class CheckinCalendar {
             Type type=types.computeIfAbsent(e.name,k->new Type(e));
             if (!YearMonth.from(e.at).equals(month)) continue;
             type.count++;
-            if (!hidden.contains(e.name)) days.computeIfAbsent(e.at.toLocalDate(),d->new ArrayList<>()).add(e);
+            days.computeIfAbsent(e.at.toLocalDate(),d->new ArrayList<>()).add(e);
         }
+        this.hidden.addAll(hidden);
+        this.hidden.retainAll(types.keySet());
+    }
+
+    void toggle(String name) {
+        if (!hidden.remove(name)) hidden.add(name);
+    }
+
+    void setAll(boolean visible) {
+        hidden.clear();
+        if (!visible) hidden.addAll(types.keySet());
     }
 
     List<CheckinBook.Entry> entries(LocalDate day) {
-        return days.getOrDefault(day,Collections.emptyList());
+        List<CheckinBook.Entry> rows=days.getOrDefault(day,Collections.emptyList());
+        if (hidden.isEmpty() || rows.isEmpty()) return rows;
+        List<CheckinBook.Entry> result=new ArrayList<>();
+        for (CheckinBook.Entry e:rows) if (!hidden.contains(e.name)) result.add(e);
+        return result;
     }
 
-    Set<String> marks(LocalDate day) {
-        Set<String> names=new LinkedHashSet<>();
+    List<String> marks(LocalDate day) {
+        List<String> names=new ArrayList<>();
         for (CheckinBook.Entry e:entries(day)) names.add(e.name);
         return names;
     }

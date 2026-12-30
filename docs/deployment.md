@@ -80,3 +80,7 @@ npx prisma generate
 ```bash
 PORT=9000 npm start
 ```
+
+### 生活提醒
+
+先备份数据库，再执行一次 `prisma/migrations/20261227000000_reminders/migration.sql`，生成 Prisma 客户端并重启 GouYe。手机的 HTTPS 入口只代理 GET /api/reminders 和 POST /api/reminders/feedback。代理应设置 X-Forwarded-Proto，管理操作只接受本机直连。机器人目录保留自己的 api_client.py，只安装 skill/scripts/reminders.py、skill/references/reminders.md 以及 SKILL.md 的生活提醒索引。使用登录账号验证 list 和 pending，禁止把测试反馈写到正式库。

@@ -116,6 +116,7 @@ public final class GouyeSync {
                 if (!base.equals(server()) || userId != account.getInt("user_id", 0)) forgetUsageSync();
                 boolean saved = account.edit()
                         .putString("server", base)
+                        .remove("explicit_logout")
                         .putString("username", user.getString("username"))
                         .putInt("user_id", userId)
                         .putString("token", Base64.encodeToString(savedToken, Base64.NO_WRAP))
@@ -131,8 +132,14 @@ public final class GouyeSync {
     public void signOut() throws IOException {
         synchronized (LOCK) {
             try { disableUsageSync(); }
-            finally { clearSession(); }
+            finally {
+                account.edit().putBoolean("explicit_logout", true).remove("token").remove("iv").commit();
+            }
         }
+    }
+
+    public boolean canUseCachedReminders() {
+        return !account.getBoolean("explicit_logout", false) && !logScope().isEmpty();
     }
 
     public boolean autoSyncEnabled() {
@@ -268,6 +275,27 @@ public final class GouyeSync {
                 }
             }
             throw error;
+        }
+    }
+
+    // Never grant reminder access to the write-only usage credential.
+    public Object reminders(String scope, JSONObject feedback) throws IOException {
+        String base, token;
+        synchronized (LOCK) {
+            if (!isSignedIn() || !scope.equals(logScope())) throw new IOException("请登录原账号");
+            base = server() + "/api/reminders";
+            token = readToken();
+        }
+        try {
+            if (feedback == null) return exchange(base, "GET", null, null, token);
+            return request(base + "/feedback", "POST", feedback, token);
+        } catch (RemoteError e) {
+            if (e.status == 401) {
+                synchronized (LOCK) {
+                    if (scope.equals(logScope()) && isSignedIn() && token.equals(readToken())) clearSession();
+                }
+            }
+            throw e;
         }
     }
 

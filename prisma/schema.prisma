@@ -22,6 +22,7 @@ model User {
   transactions     Transaction[]
   tags             Tag[]
   todos            Todo[]
+  reminders        Reminder[]
   checkins         Checkin[]
   checkinTemplates CheckinTemplate[]
   projects         Project[]
@@ -174,6 +175,7 @@ model CheckinTemplate {
 
   user     User      @relation(fields: [userId], references: [userId])
   checkins Checkin[]
+  reminders Reminder[]
 
   @@unique([userId, name])
   @@map("checkin_templates")
@@ -327,4 +329,41 @@ model AssetAllocation {
 
   @@unique([snapshotId, itemKey])
   @@map("asset_allocations")
+}
+
+model Reminder {
+  id               Int       @id @default(autoincrement())
+  userId           Int       @map("user_id")
+  title            String
+  type             String
+  templateId       Int?      @map("template_id")
+  intervalDays     Int?      @map("interval_days")
+  startDate        DateTime? @map("start_date")
+  dueDate          DateTime? @map("due_date")
+  quantity         Int?
+  dailyConsumption Int       @default(1) @map("daily_consumption")
+  threshold        Int       @default(3)
+  ordered          Boolean   @default(false)
+  advanceDays      Int       @default(0) @map("advance_days")
+  remindTime       String    @default("23:00") @map("remind_time")
+  enabled          Boolean   @default(false)
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  user             User      @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  template         CheckinTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  feedback         ReminderFeedback[]
+
+  @@unique([userId, title])
+  @@map("reminders")
+}
+
+model ReminderFeedback {
+  id          String    @id
+  reminderId  Int       @map("reminder_id")
+  occurredAt  DateTime  @map("occurred_at")
+  processedAt DateTime? @map("processed_at")
+  checkinId   Int?      @map("checkin_id")
+  reminder    Reminder  @relation(fields: [reminderId], references: [id], onDelete: Cascade)
+
+  @@index([reminderId, processedAt, occurredAt])
+  @@map("reminder_feedback")
 }
